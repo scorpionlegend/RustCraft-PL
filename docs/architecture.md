@@ -51,6 +51,11 @@ formats, `serde`, TOML/JSON values, installed-package records, and typed host
 extensions belong in `rcpl-metadata` or the host. A unit test in `rcpl-abi`
 fails if a runtime dependency is added.
 
+Application independence is also a workspace invariant: `tests/workspace-tests`
+scans every core crate's manifest and source for RustCraft-specific references.
+Host-specific metadata belongs in the host application and is carried through
+the generic extension store.
+
 ## Native loading pipeline
 
 ### 1. Discovery
