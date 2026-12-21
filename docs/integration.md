@@ -210,7 +210,9 @@ impl MetadataSource for InstalledDatabaseSource {
 ### Optional TOML and JSON manifest adapters
 
 `rcpl-metadata` includes sidecar manifest adapters behind optional features. The
-core crate remains dependency-free when they are disabled.
+core metadata crate remains dependency-free when they are disabled, and
+`rcpl-abi` never gains manifest-format dependencies. All of this integration is
+host-side.
 
 ```toml
 # Enable one format...

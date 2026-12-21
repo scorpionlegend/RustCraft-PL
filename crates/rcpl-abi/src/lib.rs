@@ -17,6 +17,14 @@
 //!
 //! Native plugins are trusted code. This ABI makes interfaces explicit and
 //! versioned; it does not sandbox a plugin or make malicious native code safe.
+//!
+//! # Crate boundary
+//!
+//! This crate must stay free of application metadata formats and host
+//! extensions. Manifest parsers, `serde`, TOML/JSON values, package-database
+//! records, and host-specific typed metadata belong in `rcpl-metadata` or the
+//! host application. A unit test enforces that `rcpl-abi` has no runtime
+//! dependencies.
 
 #![no_std]
 #![forbid(unsafe_op_in_unsafe_fn)]
@@ -44,3 +52,33 @@ pub use version::{check_abi_compatibility, AbiCompatibility, AbiVersion};
 
 /// The ABI version implemented by this crate.
 pub const ABI_VERSION: AbiVersion = AbiVersion::new(1, 0, 0);
+
+#[cfg(test)]
+mod boundary_tests {
+    #[test]
+    fn abi_has_no_application_metadata_dependencies() {
+        let manifest = include_str!("../Cargo.toml");
+        let mut in_dependencies = false;
+        let mut dependency_count = 0usize;
+        let mut first_dependency = None;
+        for line in manifest.lines() {
+            let line = line.trim();
+            if line.starts_with('[') && line.ends_with(']') {
+                let table = line.trim_start_matches('[').trim_end_matches(']');
+                in_dependencies = table == "dependencies" || table.ends_with(".dependencies");
+                continue;
+            }
+            if in_dependencies && !line.is_empty() && !line.starts_with('#') {
+                dependency_count += 1;
+                if first_dependency.is_none() {
+                    first_dependency = Some(line);
+                }
+            }
+        }
+        assert_eq!(
+            dependency_count, 0,
+            "rcpl-abi must not have runtime dependencies (metadata formats belong in rcpl-metadata); first was {:?}",
+            first_dependency
+        );
+    }
+}

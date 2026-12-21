@@ -46,6 +46,11 @@ rcpl-runtime  depends on: abi, loader, metadata, dependencies
 lifecycle management. A host that needs only naming or metadata can use the
 lower-level crates independently.
 
+`rcpl-abi` is deliberately a leaf crate with no runtime dependencies. Manifest
+formats, `serde`, TOML/JSON values, installed-package records, and typed host
+extensions belong in `rcpl-metadata` or the host. A unit test in `rcpl-abi`
+fails if a runtime dependency is added.
+
 ## Native loading pipeline
 
 ### 1. Discovery

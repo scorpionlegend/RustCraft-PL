@@ -8,6 +8,9 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+# Keep empty. Application metadata formats, manifest parsers, serde, and host
+# extension types belong in rcpl-metadata or the host application. The unit
+# test in src/lib.rs enforces this boundary.
 
 [lib]
 # The ABI crate is intentionally usable by both standard and freestanding

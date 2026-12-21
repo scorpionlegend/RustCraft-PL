@@ -7,6 +7,9 @@ The current ABI version is **1.0.0**.
 
 ## Principles
 
+- The ABI carries only the plugin contract. Application metadata formats,
+  manifest parsers, package databases, and host-specific extensions stay in
+  host-layer crates.
 - Every structure crossing the boundary is `#[repr(C)]`.
 - Every exported entry point is `extern "C"`.
 - No Rust trait object, collection, `String`, `Result`, enum with a Rust
