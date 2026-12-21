@@ -63,6 +63,7 @@ pub use rcpl_dependencies::{
     DependencyError, OptionalDependencyNote, Resolution, ResolutionOptions,
 };
 pub use rcpl_metadata::{
-    parse_version, parse_version_requirement, DependencySpec, MetadataError, MetadataRequirements,
-    PluginId, PluginMetadata,
+    parse_version, parse_version_requirement, DependencySpec, MetadataError, MetadataMergePolicy,
+    MetadataOverlay, MetadataRequirements, MetadataResolver, MetadataSource, MetadataSourceContext,
+    MetadataSourceError, PluginId, PluginMetadata, ResolvedMetadata,
 };

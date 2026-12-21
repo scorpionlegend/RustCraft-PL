@@ -84,7 +84,60 @@ let mut manager = PluginManager::builder()
 `ManagerConfig` can also be constructed directly and passed to
 `PluginManager::new`.
 
-## 4. Apply an application policy
+## 4. Add metadata sources
+
+The ABI descriptor is the identity and version source. A host can layer sidecar
+metadata on top through `MetadataSource`:
+
+```rust
+use rcpl_runtime::{
+    MetadataOverlay, MetadataSource, MetadataSourceContext, MetadataSourceError,
+};
+use std::path::PathBuf;
+
+struct SidecarMetadata {
+    suffix: &'static str,
+}
+
+impl MetadataSource for SidecarMetadata {
+    fn name(&self) -> &str {
+        "sidecar-metadata"
+    }
+
+    fn load(
+        &self,
+        context: MetadataSourceContext<'_>,
+    ) -> Result<Option<MetadataOverlay>, MetadataSourceError> {
+        let path = context.library_path.with_extension(self.suffix);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| MetadataSourceError::new(error.to_string()))?;
+
+        // Parse your own manifest format here. RCPL deliberately does not
+        // standardize an application package format.
+        let mut overlay = MetadataOverlay::default();
+        overlay.description = Some(text);
+        Ok(Some(overlay))
+    }
+}
+
+let mut manager = PluginManager::builder()
+    .search_path("plugins")
+    .metadata_source(Arc::new(SidecarMetadata { suffix: "rcpl-meta" }))
+    .metadata_merge_policy(rcpl_runtime::MetadataMergePolicy::RequireConsistent)
+    .host_services(Arc::new(MyHost))
+    .build();
+```
+
+Sources receive the canonical library path and descriptor metadata. They can
+contribute display fields, authors, capabilities, and dependencies. Identity and
+version declarations must match the descriptor. Authors, capabilities, and
+dependencies are merged; scalar conflicts follow the configured merge policy.
+Applied source names are recorded on each `PluginRecord` for diagnostics.
+
+## 5. Apply an application policy
 
 RCPL does not define permissions or capabilities. The host does.
 
@@ -118,7 +171,7 @@ the canonical path, and the ABI version.
 Policies are host policy. RCPL only provides the hook and passes structured
 metadata.
 
-## 5. Discover or register plugins
+## 6. Discover or register plugins
 
 Scan configured directories:
 
@@ -143,7 +196,7 @@ validated, and must still pass policy before an instance is created. Inspection
 itself executes the native descriptor getter, so only scan directories whose
 code you are willing to map into the process.
 
-## 6. Control the lifecycle
+## 7. Control the lifecycle
 
 Low-level, explicit control:
 
@@ -190,7 +243,7 @@ for failure in report.rollback_failures {
 Rollback is best effort. It unloads plugins activated by this batch in reverse
 order, cannot undo plugin side effects, and stops if an unload fails.
 
-## 7. Inspect state and metadata
+## 8. Inspect state and metadata
 
 ```rust
 if let Some(record) = manager.plugin(&id) {
@@ -205,7 +258,7 @@ println!("active: {}", manager.is_active(&id));
 Plugin identifiers are deterministic `BTreeMap` keys, so iteration order is
 stable.
 
-## 8. Enable and disable
+## 9. Enable and disable
 
 ```rust
 manager.disable(&id)?;
@@ -215,7 +268,7 @@ manager.enable(&id)?;
 A plugin with a live instance must be unloaded before it can be disabled. This
 prevents a disabled-but-running state.
 
-## 9. Recover from failures
+## 10. Recover from failures
 
 `recover` resets a failed record when no instance is loaded, or safely unloads
 an instance after a failed start:
@@ -231,7 +284,7 @@ Recovery refuses after a failed stop or unload. In that case plugin code may
 still be executing, and RCPL preserves unload safety instead of forcing the
 library out.
 
-## 10. Shut down
+## 11. Shut down
 
 ```rust
 let report = manager.shutdown_all();

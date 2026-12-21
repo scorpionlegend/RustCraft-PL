@@ -7,7 +7,7 @@ use rcpl_abi::{
 use rcpl_loader::DynamicLibrary;
 use rcpl_metadata::{
     parse_version, parse_version_requirement, DependencySpec, MetadataError, MetadataRequirements,
-    PluginId, PluginMetadata,
+    MetadataResolver, PluginId, PluginMetadata,
 };
 use std::ffi::{c_void, CStr};
 use std::mem;
@@ -30,6 +30,7 @@ struct DescriptorHeader {
 pub(crate) struct NativePlugin {
     pub(crate) library: DynamicLibrary,
     pub(crate) metadata: PluginMetadata,
+    pub(crate) metadata_sources: Vec<String>,
     pub(crate) abi_version: AbiVersion,
     pub(crate) create: PluginCreateFn,
     pub(crate) start: PluginStartFn,
@@ -40,7 +41,11 @@ pub(crate) struct NativePlugin {
 impl NativePlugin {
     /// Opens and validates a plugin library. All descriptor strings are copied
     /// into owned metadata before this returns.
-    pub(crate) fn open(path: &Path, requirements: &MetadataRequirements) -> Result<Self, Error> {
+    pub(crate) fn open(
+        path: &Path,
+        requirements: &MetadataRequirements,
+        metadata_resolver: &MetadataResolver,
+    ) -> Result<Self, Error> {
         let library = DynamicLibrary::open(path)?;
         let symbol = CStr::from_bytes_with_nul(PLUGIN_DESCRIPTOR_SYMBOL)
             .expect("RCPL descriptor symbol is NUL-terminated");
@@ -61,11 +66,19 @@ impl NativePlugin {
         let descriptor = unsafe { descriptor_fn() };
         // SAFETY: the pointer is validated before fields beyond the header are
         // read. Native code remains trusted code.
-        let validated =
-            unsafe { validate_descriptor(descriptor, ABI_VERSION, requirements, library.path())? };
+        let validated = unsafe {
+            validate_descriptor(
+                descriptor,
+                ABI_VERSION,
+                requirements,
+                metadata_resolver,
+                library.path(),
+            )?
+        };
         Ok(Self {
             library,
             metadata: validated.metadata,
+            metadata_sources: validated.metadata_sources,
             abi_version: validated.abi_version,
             create: validated.create,
             start: validated.start,
@@ -83,6 +96,7 @@ impl NativePlugin {
 struct ValidatedDescriptor {
     abi_version: AbiVersion,
     metadata: PluginMetadata,
+    metadata_sources: Vec<String>,
     create: PluginCreateFn,
     start: PluginStartFn,
     stop: PluginStopFn,
@@ -100,6 +114,7 @@ unsafe fn validate_descriptor(
     pointer: *const PluginDescriptor,
     host_abi: AbiVersion,
     requirements: &MetadataRequirements,
+    metadata_resolver: &MetadataResolver,
     path: &Path,
 ) -> Result<ValidatedDescriptor, Error> {
     if pointer.is_null() {
@@ -275,6 +290,15 @@ unsafe fn validate_descriptor(
         ));
     }
 
+    let resolved = metadata_resolver
+        .resolve(path, &metadata)
+        .map_err(|source| Error::InvalidMetadata {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    let metadata = resolved.metadata;
+    let metadata_sources = resolved.applied_sources;
+
     requirements
         .validate(&metadata)
         .map_err(|source| Error::InvalidMetadata {
@@ -302,6 +326,7 @@ unsafe fn validate_descriptor(
     Ok(ValidatedDescriptor {
         abi_version: descriptor.abi_version,
         metadata,
+        metadata_sources,
         create,
         start,
         stop,
@@ -391,6 +416,7 @@ mod tests {
                 &descriptor,
                 ABI_VERSION,
                 &MetadataRequirements::default(),
+                &MetadataResolver::default(),
                 Path::new("test.dll"),
             )
         }
@@ -407,6 +433,7 @@ mod tests {
                 std::ptr::null(),
                 ABI_VERSION,
                 &MetadataRequirements::default(),
+                &MetadataResolver::default(),
                 Path::new("test.dll"),
             )
         }
@@ -424,6 +451,7 @@ mod tests {
                 &descriptor,
                 ABI_VERSION,
                 &MetadataRequirements::default(),
+                &MetadataResolver::default(),
                 Path::new("test.dll"),
             )
         }
@@ -441,6 +469,7 @@ mod tests {
                 &descriptor,
                 ABI_VERSION,
                 &MetadataRequirements::default(),
+                &MetadataResolver::default(),
                 Path::new("test.dll"),
             )
         }
@@ -461,6 +490,7 @@ mod tests {
                 &descriptor,
                 ABI_VERSION,
                 &MetadataRequirements::default(),
+                &MetadataResolver::default(),
                 Path::new("test.dll"),
             )
         }
@@ -482,6 +512,7 @@ mod tests {
                 &descriptor,
                 ABI_VERSION,
                 &requirements,
+                &MetadataResolver::default(),
                 Path::new("test.dll"),
             )
         }
@@ -499,6 +530,7 @@ mod tests {
                 &descriptor,
                 ABI_VERSION,
                 &MetadataRequirements::default(),
+                &MetadataResolver::default(),
                 Path::new("test.dll"),
             )
         }

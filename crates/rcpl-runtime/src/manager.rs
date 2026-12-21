@@ -9,7 +9,10 @@ use crate::{
 use rcpl_abi::AbiVersion;
 use rcpl_dependencies::{DependencyError, DependencyGraph, ResolutionOptions};
 use rcpl_loader::is_library_file;
-use rcpl_metadata::{MetadataRequirements, PluginId, PluginMetadata};
+use rcpl_metadata::{
+    MetadataMergePolicy, MetadataRequirements, MetadataResolver, MetadataSource, PluginId,
+    PluginMetadata,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
 use std::fs;
@@ -37,6 +40,7 @@ pub struct PluginManagerBuilder {
     config: ManagerConfig,
     services: Arc<dyn HostServices>,
     policy: Arc<dyn PluginPolicy>,
+    metadata_resolver: MetadataResolver,
 }
 
 impl Default for PluginManagerBuilder {
@@ -45,6 +49,7 @@ impl Default for PluginManagerBuilder {
             config: ManagerConfig::default(),
             services: Arc::new(NoopHostServices),
             policy: Arc::new(AllowAllPolicy),
+            metadata_resolver: MetadataResolver::default(),
         }
     }
 }
@@ -102,6 +107,24 @@ impl PluginManagerBuilder {
         self
     }
 
+    /// Adds a metadata source applied after ABI descriptor parsing.
+    pub fn metadata_source(mut self, source: Arc<dyn MetadataSource>) -> Self {
+        self.metadata_resolver.add_source(source);
+        self
+    }
+
+    /// Replaces the metadata resolver.
+    pub fn metadata_resolver(mut self, resolver: MetadataResolver) -> Self {
+        self.metadata_resolver = resolver;
+        self
+    }
+
+    /// Sets the scalar merge policy used by metadata sources.
+    pub fn metadata_merge_policy(mut self, policy: MetadataMergePolicy) -> Self {
+        self.metadata_resolver = self.metadata_resolver.with_merge_policy(policy);
+        self
+    }
+
     /// Builds the manager.
     pub fn build(self) -> PluginManager {
         PluginManager {
@@ -110,6 +133,7 @@ impl PluginManagerBuilder {
             loaded: BTreeMap::new(),
             host_runtime: HostRuntime::new(self.services),
             policy: self.policy,
+            metadata_resolver: self.metadata_resolver,
         }
     }
 }
@@ -118,6 +142,7 @@ impl PluginManagerBuilder {
 #[derive(Clone, Debug)]
 pub struct PluginRecord {
     metadata: PluginMetadata,
+    metadata_sources: Vec<String>,
     path: PathBuf,
     abi_version: AbiVersion,
     state: PluginState,
@@ -128,6 +153,11 @@ impl PluginRecord {
     /// Owned metadata copied from the descriptor.
     pub fn metadata(&self) -> &PluginMetadata {
         &self.metadata
+    }
+
+    /// Metadata sources that contributed during discovery.
+    pub fn metadata_sources(&self) -> &[String] {
+        &self.metadata_sources
     }
 
     /// Native library path.
@@ -314,6 +344,7 @@ pub struct PluginManager {
     loaded: BTreeMap<PluginId, LoadedPlugin>,
     host_runtime: Arc<HostRuntime>,
     policy: Arc<dyn PluginPolicy>,
+    metadata_resolver: MetadataResolver,
 }
 
 impl PluginManager {
@@ -451,8 +482,13 @@ impl PluginManager {
     /// Re-registering the same plugin from the same canonical path is
     /// idempotent. A second path claiming an existing identifier is rejected.
     pub fn register_library(&mut self, path: impl AsRef<Path>) -> Result<PluginId, Error> {
-        let native = NativePlugin::open(path.as_ref(), &self.config.metadata_requirements)?;
+        let native = NativePlugin::open(
+            path.as_ref(),
+            &self.config.metadata_requirements,
+            &self.metadata_resolver,
+        )?;
         let metadata = native.metadata.clone();
+        let metadata_sources = native.metadata_sources.clone();
         let abi_version = native.abi_version;
         let path = native.path().to_path_buf();
         drop(native);
@@ -473,6 +509,7 @@ impl PluginManager {
             id.clone(),
             PluginRecord {
                 metadata,
+                metadata_sources,
                 path: path.clone(),
                 abi_version,
                 state: PluginState::Discovered,
@@ -559,7 +596,11 @@ impl PluginManager {
         self.set_state(id, PluginState::Loading);
         self.emit(PluginEvent::Loading { id: id.clone() });
 
-        let native = match NativePlugin::open(&path, &self.config.metadata_requirements) {
+        let native = match NativePlugin::open(
+            &path,
+            &self.config.metadata_requirements,
+            &self.metadata_resolver,
+        ) {
             Ok(native) => native,
             Err(error) => {
                 let stage = match error {
@@ -1198,6 +1239,7 @@ mod tests {
                 state: PluginState::Discovered,
                 enabled: true,
                 metadata,
+                metadata_sources: Vec::new(),
             },
         );
     }

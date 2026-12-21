@@ -27,7 +27,9 @@
 use semver::{Version, VersionReq};
 use std::collections::BTreeSet;
 use std::fmt;
+use std::path::Path;
 use std::str::FromStr;
+use std::sync::Arc;
 
 /// Maximum length of a plugin identifier.
 pub const MAX_PLUGIN_ID_LEN: usize = 128;
@@ -320,6 +322,351 @@ impl MetadataRequirements {
     }
 }
 
+/// Context passed to a metadata source.
+#[derive(Clone, Copy, Debug)]
+pub struct MetadataSourceContext<'a> {
+    /// Canonical native library path.
+    pub library_path: &'a Path,
+    /// Metadata parsed from the plugin's ABI descriptor before source merging.
+    pub descriptor_metadata: &'a PluginMetadata,
+}
+
+/// Partial metadata contributed by a sidecar source.
+///
+/// Identity and version fields are consistency declarations, not overrides.
+/// Authors, capabilities, and dependencies are additive. Scalar fields follow
+/// the resolver's [`MetadataMergePolicy`].
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct MetadataOverlay {
+    /// Declared plugin identity. Must match the descriptor when present.
+    pub plugin_id: Option<PluginId>,
+    /// Declared plugin version. Must match the descriptor when present.
+    pub version: Option<Version>,
+    /// Optional display name contribution.
+    pub name: Option<String>,
+    /// Optional description contribution.
+    pub description: Option<String>,
+    /// Additional author names.
+    pub authors: Vec<String>,
+    /// Optional license contribution.
+    pub license: Option<String>,
+    /// Optional homepage contribution.
+    pub homepage: Option<String>,
+    /// Additional capability names.
+    pub capabilities: BTreeSet<String>,
+    /// Additional dependencies.
+    pub dependencies: Vec<DependencySpec>,
+}
+
+impl MetadataOverlay {
+    /// Returns whether the overlay contributes no values.
+    pub fn is_empty(&self) -> bool {
+        self.plugin_id.is_none()
+            && self.version.is_none()
+            && self.name.is_none()
+            && self.description.is_none()
+            && self.authors.is_empty()
+            && self.license.is_none()
+            && self.homepage.is_none()
+            && self.capabilities.is_empty()
+            && self.dependencies.is_empty()
+    }
+}
+
+/// Policy for conflicting scalar metadata from descriptors and sidecar sources.
+///
+/// Identity and version mismatches are always errors. Authors, capabilities,
+/// and dependencies are always merged.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum MetadataMergePolicy {
+    /// Keep the ABI descriptor value; a source only fills missing fields.
+    #[default]
+    AbiAuthoritative,
+    /// Let a source replace scalar fields when it supplies a value.
+    SourceAuthoritative,
+    /// Reject a source value that differs from a non-empty descriptor value.
+    RequireConsistent,
+}
+
+/// Failure reported by one metadata source.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MetadataSourceError {
+    message: String,
+}
+
+impl MetadataSourceError {
+    /// Creates a source error.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+
+    /// Returns the human-readable detail.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl fmt::Display for MetadataSourceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for MetadataSourceError {}
+
+/// A host-provided source of supplementary plugin metadata.
+///
+/// Implementations commonly read a sidecar manifest next to the library,
+/// consult an installed-package database, or combine cached metadata. Source
+/// names should be stable because they appear in provenance and errors.
+pub trait MetadataSource: Send + Sync {
+    /// Stable, human-readable source name.
+    fn name(&self) -> &str;
+
+    /// Loads an optional overlay for one plugin.
+    fn load(
+        &self,
+        context: MetadataSourceContext<'_>,
+    ) -> Result<Option<MetadataOverlay>, MetadataSourceError>;
+}
+
+/// Final metadata plus the sources that contributed to it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedMetadata {
+    /// Merged metadata.
+    pub metadata: PluginMetadata,
+    /// Names of sources that returned an overlay, in application order.
+    pub applied_sources: Vec<String>,
+}
+
+/// Ordered collection of metadata sources and a merge policy.
+#[derive(Clone, Default)]
+pub struct MetadataResolver {
+    sources: Vec<Arc<dyn MetadataSource>>,
+    merge_policy: MetadataMergePolicy,
+}
+
+impl MetadataResolver {
+    /// Creates an empty resolver with the default merge policy.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a source and returns the resolver.
+    pub fn with_source(mut self, source: Arc<dyn MetadataSource>) -> Self {
+        self.sources.push(source);
+        self
+    }
+
+    /// Adds a source.
+    pub fn add_source(&mut self, source: Arc<dyn MetadataSource>) {
+        self.sources.push(source);
+    }
+
+    /// Sets the scalar merge policy.
+    pub fn with_merge_policy(mut self, policy: MetadataMergePolicy) -> Self {
+        self.merge_policy = policy;
+        self
+    }
+
+    /// Returns the scalar merge policy.
+    pub fn merge_policy(&self) -> MetadataMergePolicy {
+        self.merge_policy
+    }
+
+    /// Returns source names in application order.
+    pub fn source_names(&self) -> impl Iterator<Item = &str> {
+        self.sources.iter().map(|source| source.name())
+    }
+
+    /// Applies all sources to descriptor metadata.
+    ///
+    /// Identity and version declarations must agree with the descriptor.
+    /// Sources are applied in insertion order.
+    pub fn resolve(
+        &self,
+        library_path: &Path,
+        descriptor_metadata: &PluginMetadata,
+    ) -> Result<ResolvedMetadata, MetadataError> {
+        let mut metadata = descriptor_metadata.clone();
+        let mut applied_sources = Vec::new();
+        for source in &self.sources {
+            let source_name = source.name().to_owned();
+            let overlay = source
+                .load(MetadataSourceContext {
+                    library_path,
+                    descriptor_metadata,
+                })
+                .map_err(|error| MetadataError::MetadataSourceFailed {
+                    source: source_name.clone(),
+                    message: error.message().to_owned(),
+                })?;
+            if let Some(overlay) = overlay {
+                merge_overlay(&mut metadata, overlay, self.merge_policy, &source_name)?;
+                applied_sources.push(source_name);
+            }
+        }
+        Ok(ResolvedMetadata {
+            metadata,
+            applied_sources,
+        })
+    }
+}
+
+fn merge_overlay(
+    metadata: &mut PluginMetadata,
+    overlay: MetadataOverlay,
+    policy: MetadataMergePolicy,
+    source: &str,
+) -> Result<(), MetadataError> {
+    if let Some(id) = overlay.plugin_id {
+        if id != metadata.id {
+            return Err(metadata_conflict(
+                source,
+                "plugin_id",
+                metadata.id.to_string(),
+                id.to_string(),
+            ));
+        }
+    }
+    if let Some(version) = overlay.version {
+        if version != metadata.version {
+            return Err(metadata_conflict(
+                source,
+                "version",
+                metadata.version.to_string(),
+                version.to_string(),
+            ));
+        }
+    }
+    if let Some(name) = overlay.name {
+        merge_scalar_string(&mut metadata.name, &name, policy, source, "name")?;
+    }
+    if let Some(description) = overlay.description {
+        merge_scalar_string(
+            &mut metadata.description,
+            &description,
+            policy,
+            source,
+            "description",
+        )?;
+    }
+    if let Some(license) = overlay.license {
+        merge_scalar_option(&mut metadata.license, &license, policy, source, "license")?;
+    }
+    if let Some(homepage) = overlay.homepage {
+        merge_scalar_option(
+            &mut metadata.homepage,
+            &homepage,
+            policy,
+            source,
+            "homepage",
+        )?;
+    }
+    for author in overlay.authors {
+        if !metadata.authors.contains(&author) {
+            metadata.authors.push(author);
+        }
+    }
+    metadata.capabilities.extend(overlay.capabilities);
+    for dependency in overlay.dependencies {
+        if let Some(existing) = metadata
+            .dependencies
+            .iter()
+            .find(|existing| existing.id == dependency.id)
+        {
+            if existing.requirement != dependency.requirement
+                || existing.optional != dependency.optional
+            {
+                return Err(metadata_conflict(
+                    source,
+                    "dependency",
+                    format!("{} {}", existing.id, existing.requirement),
+                    format!("{} {}", dependency.id, dependency.requirement),
+                ));
+            }
+        } else {
+            metadata.dependencies.push(dependency);
+        }
+    }
+    Ok(())
+}
+
+fn merge_scalar_string(
+    current: &mut String,
+    incoming: &str,
+    policy: MetadataMergePolicy,
+    source: &str,
+    field: &'static str,
+) -> Result<(), MetadataError> {
+    if current.is_empty() {
+        *current = incoming.to_owned();
+        return Ok(());
+    }
+    if current == incoming {
+        return Ok(());
+    }
+    match policy {
+        MetadataMergePolicy::AbiAuthoritative => Ok(()),
+        MetadataMergePolicy::SourceAuthoritative => {
+            *current = incoming.to_owned();
+            Ok(())
+        }
+        MetadataMergePolicy::RequireConsistent => Err(metadata_conflict(
+            source,
+            field,
+            current.clone(),
+            incoming.to_owned(),
+        )),
+    }
+}
+
+fn merge_scalar_option(
+    current: &mut Option<String>,
+    incoming: &str,
+    policy: MetadataMergePolicy,
+    source: &str,
+    field: &'static str,
+) -> Result<(), MetadataError> {
+    match current {
+        None => {
+            *current = Some(incoming.to_owned());
+            Ok(())
+        }
+        Some(value) if value == incoming => Ok(()),
+        Some(value) => match policy {
+            MetadataMergePolicy::AbiAuthoritative => Ok(()),
+            MetadataMergePolicy::SourceAuthoritative => {
+                *current = Some(incoming.to_owned());
+                Ok(())
+            }
+            MetadataMergePolicy::RequireConsistent => Err(metadata_conflict(
+                source,
+                field,
+                value.clone(),
+                incoming.to_owned(),
+            )),
+        },
+    }
+}
+
+fn metadata_conflict(
+    source: &str,
+    field: &'static str,
+    existing_value: String,
+    source_value: String,
+) -> MetadataError {
+    MetadataError::MetadataConflict {
+        source: source.to_owned(),
+        field,
+        existing_value,
+        source_value,
+    }
+}
+
 /// Metadata parsing or validation failure.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -407,6 +754,24 @@ pub enum MetadataError {
         /// Parser detail.
         message: String,
     },
+    /// A metadata source returned an error.
+    MetadataSourceFailed {
+        /// Source name.
+        source: String,
+        /// Source-provided detail.
+        message: String,
+    },
+    /// A metadata source disagreed with the descriptor or another source.
+    MetadataConflict {
+        /// Source that contributed the conflicting value.
+        source: String,
+        /// Stable field label such as `plugin_id`, `version`, `license`, or `dependency`.
+        field: &'static str,
+        /// Value already present (from the descriptor or an earlier source).
+        existing_value: String,
+        /// Value contributed by the source.
+        source_value: String,
+    },
 }
 
 impl fmt::Display for MetadataError {
@@ -449,6 +814,18 @@ impl fmt::Display for MetadataError {
             Self::InvalidVersionRequirement { value, message } => {
                 write!(f, "invalid version requirement {value:?}: {message}")
             }
+            Self::MetadataSourceFailed { source, message } => {
+                write!(f, "metadata source {source:?} failed: {message}")
+            }
+            Self::MetadataConflict {
+                source,
+                field,
+                existing_value,
+                source_value,
+            } => write!(
+                f,
+                "metadata source {source:?} conflicts on {field}: existing {existing_value:?}, contributed {source_value:?}"
+            ),
         }
     }
 }
@@ -522,6 +899,173 @@ mod tests {
             .validate(&metadata)
             .unwrap_err();
         assert!(matches!(error, MetadataError::EmptyCapability));
+    }
+
+    struct StaticSource {
+        name: &'static str,
+        overlay: Option<MetadataOverlay>,
+        error: Option<MetadataSourceError>,
+    }
+
+    impl MetadataSource for StaticSource {
+        fn name(&self) -> &str {
+            self.name
+        }
+
+        fn load(
+            &self,
+            _context: MetadataSourceContext<'_>,
+        ) -> Result<Option<MetadataOverlay>, MetadataSourceError> {
+            if let Some(error) = &self.error {
+                Err(error.clone())
+            } else {
+                Ok(self.overlay.clone())
+            }
+        }
+    }
+
+    fn source(name: &'static str, overlay: MetadataOverlay) -> Arc<dyn MetadataSource> {
+        Arc::new(StaticSource {
+            name,
+            overlay: Some(overlay),
+            error: None,
+        })
+    }
+
+    #[test]
+    fn resolver_combines_sidecar_metadata() {
+        let base = metadata("a");
+        let overlay = MetadataOverlay {
+            description: Some("from sidecar".into()),
+            license: Some("MIT".into()),
+            capabilities: BTreeSet::from(["net".to_owned()]),
+            dependencies: vec![DependencySpec::parse("base", "^1", false).unwrap()],
+            ..MetadataOverlay::default()
+        };
+        let resolver = MetadataResolver::new().with_source(source("sidecar", overlay));
+        let resolved = resolver.resolve(Path::new("plugin.dll"), &base).unwrap();
+        assert_eq!(resolved.metadata.description, "from sidecar");
+        assert_eq!(resolved.metadata.license.as_deref(), Some("MIT"));
+        assert!(resolved.metadata.has_capability("net"));
+        assert_eq!(resolved.metadata.dependencies.len(), 1);
+        assert_eq!(resolved.applied_sources, ["sidecar"]);
+    }
+
+    #[test]
+    fn abi_is_authoritative_by_default() {
+        let mut base = metadata("a");
+        base.description = "from ABI".into();
+        let overlay = MetadataOverlay {
+            description: Some("from sidecar".into()),
+            ..MetadataOverlay::default()
+        };
+        let resolver = MetadataResolver::new().with_source(source("sidecar", overlay));
+        let resolved = resolver.resolve(Path::new("plugin.dll"), &base).unwrap();
+        assert_eq!(resolved.metadata.description, "from ABI");
+    }
+
+    #[test]
+    fn source_can_be_authoritative() {
+        let mut base = metadata("a");
+        base.description = "from ABI".into();
+        let overlay = MetadataOverlay {
+            description: Some("from sidecar".into()),
+            ..MetadataOverlay::default()
+        };
+        let resolver = MetadataResolver::new()
+            .with_merge_policy(MetadataMergePolicy::SourceAuthoritative)
+            .with_source(source("sidecar", overlay));
+        let resolved = resolver.resolve(Path::new("plugin.dll"), &base).unwrap();
+        assert_eq!(resolved.metadata.description, "from sidecar");
+    }
+
+    #[test]
+    fn require_consistent_reports_conflicts() {
+        let mut base = metadata("a");
+        base.description = "from ABI".into();
+        let overlay = MetadataOverlay {
+            description: Some("from sidecar".into()),
+            ..MetadataOverlay::default()
+        };
+        let resolver = MetadataResolver::new()
+            .with_merge_policy(MetadataMergePolicy::RequireConsistent)
+            .with_source(source("sidecar", overlay));
+        let error = resolver
+            .resolve(Path::new("plugin.dll"), &base)
+            .unwrap_err();
+        match error {
+            MetadataError::MetadataConflict { source, field, .. } => {
+                assert_eq!(source, "sidecar");
+                assert_eq!(field, "description");
+            }
+            other => panic!("expected conflict, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn identity_and_version_mismatches_always_fail() {
+        let base = metadata("a");
+        let wrong_id = MetadataOverlay {
+            plugin_id: Some(PluginId::new("b").unwrap()),
+            ..MetadataOverlay::default()
+        };
+        let resolver = MetadataResolver::new().with_source(source("sidecar", wrong_id));
+        assert!(matches!(
+            resolver.resolve(Path::new("plugin.dll"), &base),
+            Err(MetadataError::MetadataConflict {
+                field: "plugin_id",
+                ..
+            })
+        ));
+
+        let wrong_version = MetadataOverlay {
+            version: Some(Version::parse("9.9.9").unwrap()),
+            ..MetadataOverlay::default()
+        };
+        let resolver = MetadataResolver::new().with_source(source("sidecar", wrong_version));
+        assert!(matches!(
+            resolver.resolve(Path::new("plugin.dll"), &base),
+            Err(MetadataError::MetadataConflict {
+                field: "version",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn source_errors_are_wrapped_with_provenance() {
+        let base = metadata("a");
+        let resolver = MetadataResolver::new().with_source(Arc::new(StaticSource {
+            name: "broken",
+            overlay: None,
+            error: Some(MetadataSourceError::new("cannot read manifest")),
+        }));
+        match resolver.resolve(Path::new("plugin.dll"), &base) {
+            Err(MetadataError::MetadataSourceFailed { source, message }) => {
+                assert_eq!(source, "broken");
+                assert!(message.contains("cannot read manifest"));
+            }
+            other => panic!("expected source error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dependency_conflicts_are_detected() {
+        let mut base = metadata("a");
+        base.dependencies
+            .push(DependencySpec::parse("base", "^1", false).unwrap());
+        let overlay = MetadataOverlay {
+            dependencies: vec![DependencySpec::parse("base", "^2", false).unwrap()],
+            ..MetadataOverlay::default()
+        };
+        let resolver = MetadataResolver::new().with_source(source("sidecar", overlay));
+        assert!(matches!(
+            resolver.resolve(Path::new("plugin.dll"), &base),
+            Err(MetadataError::MetadataConflict {
+                field: "dependency",
+                ..
+            })
+        ));
     }
 
     #[test]

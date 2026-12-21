@@ -78,9 +78,10 @@ The host can bypass discovery and call `register_library` for an exact path.
 6. Validate every borrowed UTF-8 string and list with bounded lengths.
 7. Parse plugin id, semantic version, dependency requirements, capabilities,
    authors, and optional metadata.
-8. Apply host metadata requirements.
-9. Require all v1 lifecycle entry points.
-10. Copy all retained data into owned Rust values.
+8. Apply host-configured metadata sources over the descriptor metadata.
+9. Apply host metadata requirements to the merged result.
+10. Require all v1 lifecycle entry points.
+11. Copy all retained data into owned Rust values.
 
 The library can then be unloaded without leaving host references into it.
 

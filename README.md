@@ -28,6 +28,7 @@ code. Any Rust application can embed it.
 - Batch activation with optional best-effort rollback and safe failure recovery.
 - Host-defined plugin APIs through guarded native symbol resolution.
 - Host-defined opaque services with explicit acquire/release ownership.
+- Composable metadata sources that layer sidecar data over ABI descriptors.
 - Host-configurable metadata requirements, plugin policy, services, and
   discovery locations.
 - Defensive unload behavior: a plugin whose shutdown fails is never unloaded

@@ -46,6 +46,7 @@ impl LoadedPlugin {
         let NativePlugin {
             library,
             metadata,
+            metadata_sources: _,
             abi_version: _,
             create,
             start,

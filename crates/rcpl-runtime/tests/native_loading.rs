@@ -2,7 +2,8 @@
 //! through the runtime.
 
 use rcpl_runtime::{
-    ActivationOptions, Error, FailureStage, HostServices, LogLevel, PluginAction, PluginCandidate,
+    ActivationOptions, Error, FailureStage, HostServices, LogLevel, MetadataOverlay,
+    MetadataSource, MetadataSourceContext, MetadataSourceError, PluginAction, PluginCandidate,
     PluginEvent, PluginId, PluginManager, PluginPolicy, PluginState, PolicyError, RecoveryOutcome,
 };
 use std::fs;
@@ -34,6 +35,25 @@ impl HostServices for CapturingHost {
             .lock()
             .unwrap()
             .push(format!("{event}:{payload}"));
+    }
+}
+
+struct SidecarTestSource;
+
+impl MetadataSource for SidecarTestSource {
+    fn name(&self) -> &str {
+        "test-sidecar"
+    }
+
+    fn load(
+        &self,
+        context: MetadataSourceContext<'_>,
+    ) -> Result<Option<MetadataOverlay>, MetadataSourceError> {
+        assert_eq!(context.descriptor_metadata.id, id("com.example.healthy"));
+        assert!(context.library_path.is_file());
+        let mut overlay = MetadataOverlay::default();
+        overlay.capabilities.insert("test.sidecar".to_owned());
+        Ok(Some(overlay))
     }
 }
 
@@ -189,6 +209,21 @@ fn healthy_plugin_runs_through_full_lifecycle() {
         host.plugin_events.lock().unwrap().as_slice(),
         ["healthy.started:integration test payload"]
     );
+}
+
+#[test]
+fn metadata_sources_augment_descriptor_metadata() {
+    let mut manager = PluginManager::builder()
+        .metadata_source(Arc::new(SidecarTestSource))
+        .build();
+    let plugin = manager.register_library(&fixtures().healthy).unwrap();
+    let record = manager.plugin(&plugin).unwrap();
+    assert!(record.metadata().has_capability("test.sidecar"));
+    assert_eq!(record.metadata_sources(), ["test-sidecar"]);
+
+    manager.load(&plugin).unwrap();
+    manager.start(&plugin).unwrap();
+    manager.unload(&plugin).unwrap();
 }
 
 #[test]
