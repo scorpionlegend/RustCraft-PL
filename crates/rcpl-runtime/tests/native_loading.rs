@@ -147,6 +147,7 @@ struct Fixtures {
     failing_stop: PathBuf,
     incompatible_abi: PathBuf,
     no_descriptor: PathBuf,
+    abi_only: PathBuf,
 }
 
 fn workspace_root() -> PathBuf {
@@ -192,12 +193,32 @@ fn fixtures() -> &'static Fixtures {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        let abi_target = root.join("target").join("test-plugin-fixtures-abi-only");
+        let abi_output = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+            .current_dir(&root)
+            .arg("build")
+            .arg("--offline")
+            .arg("--target-dir")
+            .arg(&abi_target)
+            .arg("-p")
+            .arg("abi-only-plugin")
+            .output()
+            .expect("build raw ABI test plugin");
+        assert!(
+            abi_output.status.success(),
+            "building raw ABI test plugin failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&abi_output.stdout),
+            String::from_utf8_lossy(&abi_output.stderr)
+        );
         let directory = target.join("debug");
         let library = |name: &str| {
             let path = directory.join(rcpl_loader::library_file_name(name));
             assert!(path.is_file(), "missing fixture {}", path.display());
             path
         };
+        // Remove this plugin's artifact from older fixture builds that shared
+        // the directory before the raw ABI fixture was isolated.
+        let _ = fs::remove_file(directory.join(rcpl_loader::library_file_name("abi_only_plugin")));
         let healthy = library("healthy_plugin");
         let dependent = library("dependent_plugin");
         let failing_init = library("failing_init_plugin");
@@ -205,6 +226,10 @@ fn fixtures() -> &'static Fixtures {
         let failing_stop = library("failing_stop_plugin");
         let incompatible_abi = library("incompatible_abi_plugin");
         let no_descriptor = library("no_descriptor_plugin");
+        let abi_only = abi_target
+            .join("debug")
+            .join(rcpl_loader::library_file_name("abi_only_plugin"));
+        assert!(abi_only.is_file(), "missing fixture {}", abi_only.display());
         Fixtures {
             directory,
             healthy,
@@ -214,6 +239,7 @@ fn fixtures() -> &'static Fixtures {
             failing_stop,
             incompatible_abi,
             no_descriptor,
+            abi_only,
         }
     })
 }
@@ -325,6 +351,33 @@ fn healthy_plugin_runs_through_full_lifecycle() {
     ];
     for (index, group) in groups.iter().enumerate() {
         assert!(!groups[..index].contains(group));
+    }
+}
+
+#[test]
+fn raw_abi_plugin_runs_without_rcpl_sdk() {
+    let (mut manager, host) = manager_with_host();
+    let plugin = manager.register_library(&fixtures().abi_only).unwrap();
+    assert_eq!(plugin.as_str(), "com.example.abi-only");
+    assert_eq!(
+        manager.metadata(&plugin).unwrap().name,
+        "Raw ABI test plugin"
+    );
+
+    manager.activate(&plugin).unwrap();
+    manager.shutdown_all();
+
+    let logs = host.logs.lock().unwrap();
+    for expected in [
+        "Info:abi-only:create",
+        "Info:abi-only:start",
+        "Info:abi-only:stop",
+        "Info:abi-only:destroy",
+    ] {
+        assert!(
+            logs.iter().any(|message| message == expected),
+            "missing raw ABI callback {expected:?} in {logs:?}"
+        );
     }
 }
 

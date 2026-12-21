@@ -60,6 +60,12 @@ is an error.
 A future incompatible descriptor layout uses a new symbol rather than changing
 this one in place.
 
+The workspace includes a Rust `cdylib` fixture at
+`tests/test-plugins/abi-only-plugin` that declares the descriptor and lifecycle
+functions directly through `rcpl-abi`, without depending on `rcpl-sdk`. The
+`raw_abi_plugin_runs_without_rcpl_sdk` integration test loads and activates it
+through the normal native loader.
+
 ## `PluginDescriptor`
 
 Field order (all fields are C-layout):

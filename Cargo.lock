@@ -3,6 +3,13 @@
 version = 3
 
 [[package]]
+name = "abi-only-plugin"
+version = "0.1.0"
+dependencies = [
+ "rcpl-abi",
+]
+
+[[package]]
 name = "dependent-plugin"
 version = "0.1.0"
 dependencies = [
