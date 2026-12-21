@@ -427,6 +427,9 @@ validated, and must still pass policy before an instance is created. Inspection
 itself executes the native descriptor getter, so only scan directories whose
 code you are willing to map into the process.
 
+See [recommended installation layouts](installation.md) for platform-specific
+code, data, configuration, permission, and upgrade guidance.
+
 ## 7. Control the lifecycle
 
 Low-level, explicit control:

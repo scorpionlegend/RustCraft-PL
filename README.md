@@ -138,6 +138,7 @@ centralized in `rcpl-loader`.
 ## Documentation
 
 - [Tutorial: empty binary crate to host](docs/tutorial.md)
+- [Installation layouts](docs/installation.md)
 - [Architecture](docs/architecture.md)
 - [Plugin ABI](docs/plugin-abi.md)
 - [Host integration](docs/integration.md)

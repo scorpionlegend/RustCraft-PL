@@ -263,7 +263,7 @@ RCPL does not define a package format. A host decides how plugins are distribute
 - required ABI version,
 - plugin version and dependencies,
 - checksums or signatures,
-- installation directory,
+- installation directory (see [installation layouts](installation.md)),
 - security expectations.
 
 Native plugins have the same privileges as the host. Users should install only plugins they trust.
