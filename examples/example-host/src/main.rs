@@ -81,7 +81,18 @@ impl HostServices for ExampleHost {
     }
 
     fn event(&self, event: &PluginEvent) {
-        println!("[manager] {event:?}");
+        println!(
+            "[manager] {} {:?}",
+            event.kind(),
+            event.context().plugin_id()
+        );
+        if let Some(failure) = event.failure() {
+            println!(
+                "[manager failure] {}: {}",
+                failure.stage(),
+                failure.message()
+            );
+        }
     }
 
     fn plugin_event(&self, event: &str, payload: &str) {

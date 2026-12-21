@@ -1,6 +1,7 @@
 use crate::state::FailureStage;
 use rcpl_abi::{
-    log_level, status, HostApi, HostEventFn, HostLogFn, RcplError, RcplStatus, RcplStr, ABI_VERSION,
+    log_level, status, AbiVersion, HostApi, HostEventFn, HostLogFn, RcplError, RcplStatus, RcplStr,
+    ABI_VERSION,
 };
 use rcpl_metadata::PluginId;
 use std::ffi::c_void;
@@ -41,85 +42,176 @@ impl LogLevel {
     }
 }
 
-/// Events emitted by the plugin manager.
+/// Stable category of a lifecycle event.
+///
+/// Numeric codes and string names are part of the host API contract. New kinds
+/// use new values; existing values are never reinterpreted.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
+pub enum PluginEventKind {
+    /// A library was inspected and registered.
+    Discovered = 1,
+    /// A plugin was enabled.
+    Enabled = 2,
+    /// A plugin was disabled.
+    Disabled = 3,
+    /// Library loading began.
+    Loading = 4,
+    /// Initialization succeeded.
+    Loaded = 5,
+    /// Activation began.
+    Starting = 6,
+    /// The plugin is active.
+    Started = 7,
+    /// Deactivation began.
+    Stopping = 8,
+    /// The plugin stopped successfully.
+    Stopped = 9,
+    /// Unloading began.
+    Unloading = 10,
+    /// The plugin instance and library were released.
+    Unloaded = 11,
+    /// A failed plugin record was recovered for another attempt.
+    Recovered = 12,
+    /// An operation failed.
+    Failed = 13,
+}
+
+impl PluginEventKind {
+    /// Returns the stable numeric event code.
+    pub const fn code(self) -> u32 {
+        self as u32
+    }
+
+    /// Returns the stable string identifier.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Discovered => "discovered",
+            Self::Enabled => "enabled",
+            Self::Disabled => "disabled",
+            Self::Loading => "loading",
+            Self::Loaded => "loaded",
+            Self::Starting => "starting",
+            Self::Started => "started",
+            Self::Stopping => "stopping",
+            Self::Stopped => "stopped",
+            Self::Unloading => "unloading",
+            Self::Unloaded => "unloaded",
+            Self::Recovered => "recovered",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+impl fmt::Display for PluginEventKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Identity and native artifact context for a lifecycle event.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PluginContext {
+    plugin_id: PluginId,
+    library_path: PathBuf,
+    abi_version: AbiVersion,
+}
+
+impl PluginContext {
+    pub(crate) fn new(plugin_id: PluginId, library_path: PathBuf, abi_version: AbiVersion) -> Self {
+        Self {
+            plugin_id,
+            library_path,
+            abi_version,
+        }
+    }
+
+    /// Returns the plugin identifier.
+    pub fn plugin_id(&self) -> &PluginId {
+        &self.plugin_id
+    }
+
+    /// Returns the canonical native library path.
+    pub fn library_path(&self) -> &std::path::Path {
+        &self.library_path
+    }
+
+    /// Returns the ABI version declared by the plugin.
+    pub fn abi_version(&self) -> AbiVersion {
+        self.abi_version
+    }
+}
+
+/// Failure detail attached to a `Failed` lifecycle event.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PluginEventFailure {
+    stage: FailureStage,
+    message: String,
+}
+
+impl PluginEventFailure {
+    /// Returns the failing lifecycle stage.
+    pub fn stage(&self) -> FailureStage {
+        self.stage
+    }
+
+    /// Returns the diagnostic message.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+/// Structured event emitted by the plugin manager.
 ///
 /// Hosts receive these through [`HostServices::event`]. They are separate from
 /// arbitrary plugin-emitted events, which arrive through
 /// [`HostServices::plugin_event`].
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum PluginEvent {
-    /// A library was inspected and registered.
-    Discovered {
-        /// Plugin identifier.
-        id: PluginId,
-        /// Native library path.
-        path: PathBuf,
-    },
-    /// A plugin was enabled.
-    Enabled {
-        /// Plugin identifier.
-        id: PluginId,
-    },
-    /// A plugin was disabled.
-    Disabled {
-        /// Plugin identifier.
-        id: PluginId,
-    },
-    /// Library loading began.
-    Loading {
-        /// Plugin identifier.
-        id: PluginId,
-    },
-    /// Initialization succeeded.
-    Loaded {
-        /// Plugin identifier.
-        id: PluginId,
-    },
-    /// Activation began.
-    Starting {
-        /// Plugin identifier.
-        id: PluginId,
-    },
-    /// The plugin is active.
-    Started {
-        /// Plugin identifier.
-        id: PluginId,
-    },
-    /// Deactivation began.
-    Stopping {
-        /// Plugin identifier.
-        id: PluginId,
-    },
-    /// The plugin stopped successfully.
-    Stopped {
-        /// Plugin identifier.
-        id: PluginId,
-    },
-    /// Unloading began.
-    Unloading {
-        /// Plugin identifier.
-        id: PluginId,
-    },
-    /// The plugin instance and library were released.
-    Unloaded {
-        /// Plugin identifier.
-        id: PluginId,
-    },
-    /// A failed plugin record was recovered for another attempt.
-    Recovered {
-        /// Plugin identifier.
-        id: PluginId,
-    },
-    /// An operation failed.
-    Failed {
-        /// Plugin identifier.
-        id: PluginId,
-        /// Stage that failed.
+pub struct PluginEvent {
+    kind: PluginEventKind,
+    context: PluginContext,
+    failure: Option<PluginEventFailure>,
+}
+
+impl PluginEvent {
+    pub(crate) fn new(kind: PluginEventKind, context: PluginContext) -> Self {
+        Self {
+            kind,
+            context,
+            failure: None,
+        }
+    }
+
+    pub(crate) fn failed(
+        context: PluginContext,
         stage: FailureStage,
-        /// Diagnostic message.
-        message: String,
-    },
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind: PluginEventKind::Failed,
+            context,
+            failure: Some(PluginEventFailure {
+                stage,
+                message: message.into(),
+            }),
+        }
+    }
+
+    /// Returns the stable event kind.
+    pub fn kind(&self) -> PluginEventKind {
+        self.kind
+    }
+
+    /// Returns the plugin context.
+    pub fn context(&self) -> &PluginContext {
+        &self.context
+    }
+
+    /// Returns failure detail for a `Failed` event.
+    pub fn failure(&self) -> Option<&PluginEventFailure> {
+        self.failure.as_ref()
+    }
 }
 
 /// Failure to acquire a host-defined service.
@@ -178,7 +270,10 @@ impl std::error::Error for HostServiceError {}
 ///     }
 ///
 ///     fn event(&self, event: &PluginEvent) {
-///         println!("{event:?}");
+///         println!("[{}] {:?}", event.kind(), event.context().plugin_id());
+///         if let Some(failure) = event.failure() {
+///             eprintln!("{}: {}", failure.stage(), failure.message());
+///         }
 ///     }
 /// }
 ///
@@ -406,6 +501,16 @@ mod tests {
         );
         assert_eq!(services.logs.lock().unwrap().as_slice(), ["hello"]);
         assert_eq!(services.events.lock().unwrap().as_slice(), ["demo:payload"]);
+    }
+
+    #[test]
+    fn event_kind_codes_and_names_are_stable() {
+        assert_eq!(PluginEventKind::Discovered.code(), 1);
+        assert_eq!(PluginEventKind::Discovered.as_str(), "discovered");
+        assert_eq!(PluginEventKind::Unloaded.code(), 11);
+        assert_eq!(PluginEventKind::Recovered.code(), 12);
+        assert_eq!(PluginEventKind::Failed.code(), 13);
+        assert_eq!(PluginEventKind::Failed.as_str(), "failed");
     }
 
     #[test]

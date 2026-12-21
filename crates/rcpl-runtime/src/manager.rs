@@ -1,7 +1,9 @@
 use crate::{
     descriptor::NativePlugin,
     error::{Error, PluginAction},
-    host::{HostRuntime, HostServices, NoopHostServices, PluginEvent},
+    host::{
+        HostRuntime, HostServices, NoopHostServices, PluginContext, PluginEvent, PluginEventKind,
+    },
     loaded::LoadedPlugin,
     policy::{AllowAllPolicy, PluginArtifact, PluginCandidate, PluginPolicy},
     state::{FailureStage, PluginState},
@@ -534,10 +536,7 @@ impl PluginManager {
                 enabled: true,
             },
         );
-        self.emit(PluginEvent::Discovered {
-            id: id.clone(),
-            path,
-        });
+        self.emit(PluginEventKind::Discovered, &id);
         Ok(id)
     }
 
@@ -573,11 +572,14 @@ impl PluginManager {
             .get_mut(id)
             .expect("record was just checked")
             .enabled = enabled;
-        self.emit(if enabled {
-            PluginEvent::Enabled { id: id.clone() }
-        } else {
-            PluginEvent::Disabled { id: id.clone() }
-        });
+        self.emit(
+            if enabled {
+                PluginEventKind::Enabled
+            } else {
+                PluginEventKind::Disabled
+            },
+            id,
+        );
         Ok(())
     }
 
@@ -624,7 +626,7 @@ impl PluginManager {
         }
 
         self.set_state(id, PluginState::Loading);
-        self.emit(PluginEvent::Loading { id: id.clone() });
+        self.emit(PluginEventKind::Loading, id);
 
         let native = match NativePlugin::open(
             &path,
@@ -660,7 +662,7 @@ impl PluginManager {
         };
         self.loaded.insert(id.clone(), loaded);
         self.set_state(id, PluginState::Loaded);
-        self.emit(PluginEvent::Loaded { id: id.clone() });
+        self.emit(PluginEventKind::Loaded, id);
         Ok(())
     }
 
@@ -699,7 +701,7 @@ impl PluginManager {
         self.validate_required_dependencies(id)?;
 
         self.set_state(id, PluginState::Starting);
-        self.emit(PluginEvent::Starting { id: id.clone() });
+        self.emit(PluginEventKind::Starting, id);
         let result = self
             .loaded
             .get_mut(id)
@@ -708,7 +710,7 @@ impl PluginManager {
         match result {
             Ok(()) => {
                 self.set_state(id, PluginState::Active);
-                self.emit(PluginEvent::Started { id: id.clone() });
+                self.emit(PluginEventKind::Started, id);
                 Ok(())
             }
             Err(error) => {
@@ -752,7 +754,7 @@ impl PluginManager {
         }
 
         self.set_state(id, PluginState::Stopping);
-        self.emit(PluginEvent::Stopping { id: id.clone() });
+        self.emit(PluginEventKind::Stopping, id);
         let result = self
             .loaded
             .get_mut(id)
@@ -761,7 +763,7 @@ impl PluginManager {
         match result {
             Ok(()) => {
                 self.set_state(id, PluginState::Stopped);
-                self.emit(PluginEvent::Stopped { id: id.clone() });
+                self.emit(PluginEventKind::Stopped, id);
                 Ok(())
             }
             Err(error) => {
@@ -799,7 +801,7 @@ impl PluginManager {
         }
 
         self.set_state(id, PluginState::Unloading);
-        self.emit(PluginEvent::Unloading { id: id.clone() });
+        self.emit(PluginEventKind::Unloading, id);
         let result = self
             .loaded
             .get_mut(id)
@@ -812,7 +814,7 @@ impl PluginManager {
         let loaded = self.loaded.remove(id);
         drop(loaded);
         self.set_state(id, PluginState::Unloaded);
-        self.emit(PluginEvent::Unloaded { id: id.clone() });
+        self.emit(PluginEventKind::Unloaded, id);
         Ok(())
     }
 
@@ -942,11 +944,11 @@ impl PluginManager {
                 });
             }
             self.unload(id)?;
-            self.emit(PluginEvent::Recovered { id: id.clone() });
+            self.emit(PluginEventKind::Recovered, id);
             Ok(RecoveryOutcome::InstanceUnloaded)
         } else {
             self.set_state(id, PluginState::Unloaded);
-            self.emit(PluginEvent::Recovered { id: id.clone() });
+            self.emit(PluginEventKind::Recovered, id);
             Ok(RecoveryOutcome::RecordReset)
         }
     }
@@ -1093,15 +1095,30 @@ impl PluginManager {
                 message: message.clone(),
             };
         }
-        self.emit(PluginEvent::Failed {
-            id: id.clone(),
-            stage,
-            message,
-        });
+        self.emit_failure(id, stage, &message);
     }
 
-    fn emit(&self, event: PluginEvent) {
-        self.host_runtime.emit(&event);
+    fn plugin_context(&self, id: &PluginId) -> Option<PluginContext> {
+        self.records.get(id).map(|record| {
+            PluginContext::new(
+                record.metadata.id.clone(),
+                record.path.clone(),
+                record.abi_version,
+            )
+        })
+    }
+
+    fn emit(&self, kind: PluginEventKind, id: &PluginId) {
+        if let Some(context) = self.plugin_context(id) {
+            self.host_runtime.emit(&PluginEvent::new(kind, context));
+        }
+    }
+
+    fn emit_failure(&self, id: &PluginId, stage: FailureStage, message: &str) {
+        if let Some(context) = self.plugin_context(id) {
+            self.host_runtime
+                .emit(&PluginEvent::failed(context, stage, message));
+        }
     }
 
     fn first_loaded_dependent(&self, id: &PluginId) -> Option<PluginId> {

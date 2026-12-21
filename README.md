@@ -22,7 +22,8 @@ code. Any Rust application can embed it.
 - Fixed-capacity ABI errors; no allocator ownership crosses the boundary.
 - Host API table for logging, application events, and generic host services.
 - Discovery, metadata inspection, registration, enable/disable, load, start,
-  stop, unload, state tracking, and lifecycle events.
+  stop, unload, state tracking, and structured lifecycle events with stable
+  kinds and plugin context.
 - Dependency validation, semantic-version checks, optional dependencies,
   deterministic ordering, and cycle detection.
 - Batch activation with optional best-effort rollback and safe failure recovery.

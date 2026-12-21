@@ -4,8 +4,8 @@
 use rcpl_runtime::{
     ActivationOptions, Error, FailureStage, HostServices, LogLevel, MetadataOverlay,
     MetadataSource, MetadataSourceContext, MetadataSourceError, PluginAction, PluginArtifact,
-    PluginCandidate, PluginEvent, PluginId, PluginManager, PluginPolicy, PluginState, PolicyError,
-    RecoveryOutcome,
+    PluginCandidate, PluginEvent, PluginEventKind, PluginId, PluginManager, PluginPolicy,
+    PluginState, PolicyError, RecoveryOutcome,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 #[derive(Default)]
 struct CapturingHost {
     logs: Mutex<Vec<String>>,
-    events: Mutex<Vec<String>>,
+    events: Mutex<Vec<(PluginEventKind, PluginId)>>,
     plugin_events: Mutex<Vec<String>>,
 }
 
@@ -29,7 +29,10 @@ impl HostServices for CapturingHost {
     }
 
     fn event(&self, event: &PluginEvent) {
-        self.events.lock().unwrap().push(format!("{event:?}"));
+        self.events
+            .lock()
+            .unwrap()
+            .push((event.kind(), event.context().plugin_id().clone()));
     }
 
     fn plugin_event(&self, event: &str, payload: &str) {
@@ -284,6 +287,24 @@ fn healthy_plugin_runs_through_full_lifecycle() {
         host.plugin_events.lock().unwrap().as_slice(),
         ["healthy.started:integration test payload"]
     );
+
+    let events = host.events.lock().unwrap().clone();
+    let kinds: Vec<PluginEventKind> = events.iter().map(|(kind, _)| *kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            PluginEventKind::Discovered,
+            PluginEventKind::Loading,
+            PluginEventKind::Loaded,
+            PluginEventKind::Starting,
+            PluginEventKind::Started,
+            PluginEventKind::Stopping,
+            PluginEventKind::Stopped,
+            PluginEventKind::Unloading,
+            PluginEventKind::Unloaded,
+        ]
+    );
+    assert!(events.iter().all(|(_, event_id)| event_id == &plugin));
 }
 
 #[test]

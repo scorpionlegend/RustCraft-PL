@@ -47,7 +47,10 @@ mod policy;
 mod state;
 
 pub use error::{Error, PluginAction};
-pub use host::{HostServiceError, HostServices, LogLevel, NoopHostServices, PluginEvent};
+pub use host::{
+    HostServiceError, HostServices, LogLevel, NoopHostServices, PluginContext, PluginEvent,
+    PluginEventFailure, PluginEventKind,
+};
 pub use manager::{
     ActivationOptions, ActivationReport, DiscoveryFailure, DiscoveryReport, ManagerConfig,
     PluginFailure, PluginManager, PluginManagerBuilder, PluginRecord, RecoveryOutcome,

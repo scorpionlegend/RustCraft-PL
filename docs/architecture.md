@@ -201,7 +201,8 @@ retryable through the same instance.
 `rcpl-runtime` provides generic interfaces only:
 
 - `HostServices`: logs, manager events, plugin-defined events, opaque service
-  lookup/release.
+  lookup/release. Manager events have stable kinds, numeric codes, and a plugin
+  context containing id, canonical path, and ABI version.
 - `PluginPolicy`: host authorization before loading.
 - `MetadataRequirements`: structural metadata policy.
 - `ManagerConfig`: discovery paths and dependency options.

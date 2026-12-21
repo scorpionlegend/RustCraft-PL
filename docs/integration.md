@@ -615,6 +615,34 @@ plugin also exports a typed API table that the host resolves with
 - `HostServices::event` receives manager lifecycle events.
 - `HostServices::plugin_event` receives arbitrary events emitted by plugins.
 
+Lifecycle events are structured:
+
+```rust
+fn event(&self, event: &rcpl_runtime::PluginEvent) {
+    match event.kind() {
+        rcpl_runtime::PluginEventKind::Started => {
+            let context = event.context();
+            println!(
+                "{} started from {}",
+                context.plugin_id(),
+                context.library_path().display()
+            );
+        }
+        rcpl_runtime::PluginEventKind::Failed => {
+            if let Some(failure) = event.failure() {
+                eprintln!("{}: {}", failure.stage(), failure.message());
+            }
+        }
+        _ => {}
+    }
+}
+```
+
+`PluginEventKind` has stable string names and numeric codes. `PluginContext`
+carries the plugin id, canonical library path, and ABI version. Failure events
+carry a `PluginEventFailure` with the stage and diagnostic message. Match on
+these values rather than debug output.
+
 The three channels are separate so a host can route them differently.
 
 ## Threading
