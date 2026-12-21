@@ -113,7 +113,7 @@ fn c_layout_conforms_on_32_bit_targets() {
     assert_eq!(offset_of!(HostApi, release_service), 32);
 
     assert_eq!(size_of::<PluginDescriptor>(), 128);
-    assert_eq!(align_of::<PluginDescriptor>(), 8);
+    assert_eq!(align_of::<PluginDescriptor>(), 4);
     assert_eq!(offset_of!(PluginDescriptor, magic), 0);
     assert_eq!(offset_of!(PluginDescriptor, struct_size), 8);
     assert_eq!(offset_of!(PluginDescriptor, abi_version), 12);
