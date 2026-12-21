@@ -137,6 +137,73 @@ version declarations must match the descriptor. Authors, capabilities, and
 dependencies are merged; scalar conflicts follow the configured merge policy.
 Applied source names are recorded on each `PluginRecord` for diagnostics.
 
+### Optional TOML and JSON manifest adapters
+
+`rcpl-metadata` includes sidecar manifest adapters behind optional features. The
+core crate remains dependency-free when they are disabled.
+
+```toml
+# Enable one format...
+rcpl-runtime = { path = "../RustCraft PL/crates/rcpl-runtime", features = ["manifest-toml"] }
+# ...or both.
+# rcpl-runtime = { path = "...", features = ["manifests"] }
+```
+
+```rust
+use rcpl_runtime::ManifestMetadataSource;
+
+let mut manager = PluginManager::builder()
+    .search_path("plugins")
+    .metadata_source(Arc::new(ManifestMetadataSource::toml_sidecar()))
+    .host_services(Arc::new(MyHost))
+    .build();
+```
+
+The sidecar path replaces the library extension:
+
+- `example_plugin.dll` → `example_plugin.rcpl.toml`
+- `libexample_plugin.so` → `libexample_plugin.rcpl.toml`
+- `libexample_plugin.dylib` → `libexample_plugin.rcpl.json` when JSON is selected
+
+Use `toml_at(path)` or `json_at(path)` to read an exact file instead.
+
+TOML manifest:
+
+```toml
+id = "com.example.echo"
+version = "0.1.0"
+description = "Additional metadata from a sidecar manifest."
+authors = ["Example Publisher"]
+license = "MIT"
+capabilities = ["example.manifest"]
+
+[[dependencies]]
+id = "com.example.base"
+requirement = "^0.1"
+optional = true
+```
+
+JSON manifest:
+
+```json
+{
+  "id": "com.example.echo",
+  "version": "0.1.0",
+  "description": "Additional metadata from a sidecar manifest.",
+  "authors": ["Example Publisher"],
+  "license": "MIT",
+  "capabilities": ["example.manifest"],
+  "dependencies": [
+    { "id": "com.example.base", "requirement": "^0.1", "optional": true }
+  ]
+}
+```
+
+All fields are optional. Unknown fields are ignored so a host can extend the
+sidecar without breaking the generic adapter. Identity and version values, when
+present, must agree with the ABI descriptor. The `id` field is optional; a
+manifest that only adds capabilities or authors can omit it.
+
 ## 5. Apply an application policy
 
 RCPL does not define permissions or capabilities. The host does.

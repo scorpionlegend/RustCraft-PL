@@ -24,6 +24,12 @@
 
 #![warn(missing_docs)]
 
+#[cfg(any(feature = "manifest-toml", feature = "manifest-json"))]
+mod manifest;
+
+#[cfg(any(feature = "manifest-toml", feature = "manifest-json"))]
+pub use manifest::{ManifestDependency, ManifestMetadataSource, PluginManifest};
+
 use semver::{Version, VersionReq};
 use std::collections::BTreeSet;
 use std::fmt;

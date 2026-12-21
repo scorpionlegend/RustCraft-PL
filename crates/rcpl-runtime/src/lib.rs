@@ -67,3 +67,6 @@ pub use rcpl_metadata::{
     MetadataOverlay, MetadataRequirements, MetadataResolver, MetadataSource, MetadataSourceContext,
     MetadataSourceError, PluginId, PluginMetadata, ResolvedMetadata,
 };
+
+#[cfg(any(feature = "manifest-toml", feature = "manifest-json"))]
+pub use rcpl_metadata::{ManifestDependency, ManifestMetadataSource, PluginManifest};

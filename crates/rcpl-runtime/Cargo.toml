@@ -7,6 +7,12 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+default = []
+manifest-toml = ["rcpl-metadata/manifest-toml"]
+manifest-json = ["rcpl-metadata/manifest-json"]
+manifests = ["manifest-toml", "manifest-json"]
+
 [dependencies]
 rcpl-abi.workspace = true
 rcpl-loader.workspace = true

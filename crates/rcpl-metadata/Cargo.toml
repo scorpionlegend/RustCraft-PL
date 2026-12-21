@@ -7,5 +7,15 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+default = []
+# Optional manifest adapters. The core metadata crate stays dependency-free.
+manifest-toml = ["dep:serde", "dep:toml"]
+manifest-json = ["dep:serde", "dep:serde_json"]
+manifests = ["manifest-toml", "manifest-json"]
+
 [dependencies]
 semver.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }
