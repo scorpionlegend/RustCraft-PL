@@ -34,6 +34,32 @@ must still apply path, checksum, signature, and capability policy.
 10. **Never install in the current working directory.** The Windows loader path
     in RCPL deliberately avoids the current directory.
 
+## Native loader search behavior
+
+RCPL canonicalizes the plugin path and opens that exact library. The operating
+system loader then resolves the plugin's dependent libraries according to the
+platform rules below. This is separate from RCPL's plugin discovery paths:
+adding a directory as a plugin search root does not configure native dependency
+search.
+
+| Platform | How RCPL opens the plugin | How dependent libraries are found |
+| --- | --- | --- |
+| Windows | `LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` and `LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`. | The plugin's directory plus the Windows default locations (application directory, `System32`, and process-added user directories). The current working directory is not added. |
+| Linux | `dlopen` on the canonical path with `RTLD_NOW \| RTLD_LOCAL`. | ELF dynamic-loader rules, including the object's `RPATH`/`RUNPATH`, `LD_LIBRARY_PATH`, the loader cache, and standard library directories. The plugin directory is not automatically added as a general search directory. |
+| macOS | `dlopen` on the canonical path with `RTLD_NOW \| RTLD_LOCAL`. | `dyld` install names and run-path rules, including `@loader_path`, `@rpath`, and applicable environment configuration. The plugin directory is not automatically added as a general search directory. |
+
+`RTLD_NOW` requests immediate resolution of the plugin's undefined symbols;
+`RTLD_LOCAL` keeps its symbols local rather than making them available for
+unrelated later loads. A successful open therefore means required symbols were
+resolved, not that the plugin's optional runtime operations will succeed.
+
+For portable packaging, keep Windows dependent DLLs beside the plugin (or in a
+trusted default location). On Linux, give private dependencies an appropriate
+`$ORIGIN`-relative `RUNPATH`. On macOS, use suitable install names such as
+`@loader_path` and `@rpath`. Environment-based search paths are process-wide or
+subject to operating-system restrictions; do not rely on them as an isolation or
+trust boundary.
+
 ## Common plugin directory shape
 
 A host-private layout that works on all three platforms:
