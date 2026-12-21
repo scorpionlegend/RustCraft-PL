@@ -8,6 +8,7 @@ use rcpl_runtime::{
     PluginEventKind, PluginId, PluginManager, PluginPolicy, PluginState, PolicyError,
     RecoveryOutcome,
 };
+use std::ffi::CStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -840,9 +841,70 @@ fn library_without_descriptor_is_rejected() {
 }
 
 #[test]
+fn loader_opens_library_from_non_ascii_path() {
+    let directory = std::env::temp_dir()
+        .join(format!("rcpl-loader-unicode-{}", std::process::id()))
+        .join("插件-🦀");
+    let _ = fs::remove_dir_all(directory.parent().unwrap());
+    fs::create_dir_all(&directory).unwrap();
+    let path = directory.join(rcpl_loader::library_file_name("café"));
+    fs::copy(&fixtures().healthy, &path).unwrap();
+
+    let library = rcpl_loader::DynamicLibrary::open(&path)
+        .unwrap_or_else(|error| panic!("failed to open library at '{}': {error}", path.display()));
+    let symbol = CStr::from_bytes_with_nul(b"rcpl_plugin_descriptor_v1\0").unwrap();
+    // SAFETY: only the address is checked; it is not called or retained.
+    let address = unsafe { library.resolve(symbol) }.unwrap();
+    assert!(!address.is_null());
+
+    drop(library);
+    let _ = fs::remove_dir_all(directory.parent().unwrap());
+}
+
+#[test]
+fn loader_opens_library_from_long_path() {
+    let root = std::env::temp_dir().join(format!("rcpl-loader-long-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let mut directory = root.clone();
+    while directory.to_string_lossy().len() < 320 {
+        directory.push("segment-012345678901234567890123456789012345678901234567890123456789");
+    }
+    fs::create_dir_all(&directory).unwrap();
+    let path = directory.join(rcpl_loader::library_file_name("long_path"));
+    fs::copy(&fixtures().healthy, &path).unwrap();
+    assert!(
+        path.to_string_lossy().len() > 260,
+        "test path should exceed the traditional Windows MAX_PATH"
+    );
+
+    let library = rcpl_loader::DynamicLibrary::open(&path)
+        .unwrap_or_else(|error| panic!("failed to open long library path: {error}"));
+    let symbol = CStr::from_bytes_with_nul(b"rcpl_plugin_descriptor_v1\0").unwrap();
+    // SAFETY: only the address is checked; it is not called or retained.
+    let address = unsafe { library.resolve(symbol) }.unwrap();
+    assert!(!address.is_null());
+
+    drop(library);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn loader_reports_missing_symbol() {
+    let library = rcpl_loader::DynamicLibrary::open(&fixtures().healthy)
+        .expect("healthy fixture should load");
+    let symbol = CStr::from_bytes_with_nul(b"rcpl_symbol_that_does_not_exist\0").unwrap();
+    // SAFETY: symbol lookup only; a missing symbol is expected.
+    let error = unsafe { library.resolve(symbol) }.unwrap_err();
+    assert_eq!(error.kind(), rcpl_loader::LoadErrorKind::Symbol);
+    assert_eq!(error.symbol_name(), Some("rcpl_symbol_that_does_not_exist"));
+}
+
+#[test]
 fn invalid_library_file_is_rejected() {
     let path = temp_library_path("invalid");
     fs::write(&path, b"this is not a native library").unwrap();
+    let loader_error = rcpl_loader::DynamicLibrary::open(&path).unwrap_err();
+    assert_eq!(loader_error.kind(), rcpl_loader::LoadErrorKind::Open);
     let mut manager = PluginManager::default();
     let error = manager.register_library(&path).unwrap_err();
     match error {
