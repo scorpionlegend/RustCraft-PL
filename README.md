@@ -132,7 +132,6 @@ centralized in `rcpl-loader`.
 
 ## Documentation
 
-- [Roadmap](ROADMAP.md)
 - [Tutorial: empty binary crate to host](docs/tutorial.md)
 - [Architecture](docs/architecture.md)
 - [Plugin ABI](docs/plugin-abi.md)
