@@ -356,7 +356,10 @@ fn read_string(value: RcplStr, field: &'static str, path: &Path) -> Result<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rcpl_abi::{PluginDependencyList, PluginHandlePtr, RcplError, RcplStatus, RcplStrList};
+    use rcpl_abi::{
+        dependency_flags, PluginDependency, PluginDependencyList, PluginHandlePtr, RcplError,
+        RcplStatus, RcplStr, RcplStrList, MAX_ABI_STRING_LEN,
+    };
 
     unsafe extern "C" fn create(
         _host: *const rcpl_abi::HostApi,
@@ -395,6 +398,27 @@ mod tests {
             stop,
             destroy,
         )
+    }
+
+    fn validate(descriptor: &PluginDescriptor) -> Result<ValidatedDescriptor, Error> {
+        validate_with_requirements(descriptor, &MetadataRequirements::default())
+    }
+
+    fn validate_with_requirements(
+        descriptor: &PluginDescriptor,
+        requirements: &MetadataRequirements,
+    ) -> Result<ValidatedDescriptor, Error> {
+        // SAFETY: tests use local descriptors with static strings and valid
+        // function pointers.
+        unsafe {
+            validate_descriptor(
+                descriptor,
+                ABI_VERSION,
+                requirements,
+                &MetadataResolver::default(),
+                Path::new("test.dll"),
+            )
+        }
     }
 
     #[test]
@@ -541,5 +565,124 @@ mod tests {
         }
         .unwrap_err();
         assert!(matches!(error, Error::InvalidMetadata { .. }));
+    }
+
+    #[test]
+    fn undersized_descriptor_is_rejected() {
+        let mut descriptor = descriptor();
+        descriptor.struct_size = 0;
+        assert!(matches!(
+            validate(&descriptor),
+            Err(Error::InvalidDescriptor { .. })
+        ));
+    }
+
+    #[test]
+    fn invalid_utf8_descriptor_string_is_rejected() {
+        static INVALID_UTF8: [u8; 1] = [0xFF];
+        let mut descriptor = descriptor();
+        descriptor.id = RcplStr {
+            ptr: INVALID_UTF8.as_ptr(),
+            len: INVALID_UTF8.len(),
+        };
+        assert!(matches!(
+            validate(&descriptor),
+            Err(Error::InvalidDescriptor { .. })
+        ));
+    }
+
+    #[test]
+    fn oversized_descriptor_string_is_rejected_before_reading() {
+        let mut descriptor = descriptor();
+        descriptor.id = RcplStr {
+            ptr: std::ptr::NonNull::<u8>::dangling().as_ptr(),
+            len: MAX_ABI_STRING_LEN + 1,
+        };
+        assert!(matches!(
+            validate(&descriptor),
+            Err(Error::InvalidDescriptor { .. })
+        ));
+    }
+
+    #[test]
+    fn oversized_author_list_is_rejected_by_requirements() {
+        static AUTHORS: [RcplStr; 2] = [RcplStr::from_static("A"), RcplStr::from_static("B")];
+        let mut descriptor = descriptor();
+        descriptor.authors = RcplStrList::from_static(&AUTHORS);
+        let requirements = MetadataRequirements {
+            max_authors: 1,
+            ..MetadataRequirements::default()
+        };
+        match validate_with_requirements(&descriptor, &requirements) {
+            Err(Error::InvalidMetadata { source, .. }) => {
+                assert!(matches!(
+                    source.as_ref(),
+                    MetadataError::TooManyAuthors { .. }
+                ));
+            }
+            other => panic!("expected author limit error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn null_capability_list_is_rejected() {
+        let mut descriptor = descriptor();
+        descriptor.capabilities = RcplStrList {
+            ptr: std::ptr::null(),
+            len: 1,
+        };
+        assert!(matches!(
+            validate(&descriptor),
+            Err(Error::InvalidDescriptor { .. })
+        ));
+    }
+
+    #[test]
+    fn unknown_dependency_flags_are_rejected() {
+        static DEPENDENCIES: [PluginDependency; 1] = [PluginDependency::new(
+            RcplStr::from_static("base"),
+            RcplStr::from_static("^1"),
+            dependency_flags::KNOWN | 0x8000_0000,
+        )];
+        let mut descriptor = descriptor();
+        descriptor.dependencies = PluginDependencyList::from_static(&DEPENDENCIES);
+        assert!(matches!(
+            validate(&descriptor),
+            Err(Error::InvalidDescriptor { .. })
+        ));
+    }
+
+    #[test]
+    fn malformed_dependency_requirement_is_rejected() {
+        static DEPENDENCIES: [PluginDependency; 1] = [PluginDependency::new(
+            RcplStr::from_static("base"),
+            RcplStr::from_static("not a requirement"),
+            0,
+        )];
+        let mut descriptor = descriptor();
+        descriptor.dependencies = PluginDependencyList::from_static(&DEPENDENCIES);
+        assert!(matches!(
+            validate(&descriptor),
+            Err(Error::InvalidMetadata { .. })
+        ));
+    }
+
+    #[test]
+    fn duplicate_dependency_ids_are_rejected() {
+        static DEPENDENCIES: [PluginDependency; 2] = [
+            PluginDependency::new(RcplStr::from_static("base"), RcplStr::from_static("^1"), 0),
+            PluginDependency::new(RcplStr::from_static("base"), RcplStr::from_static("^2"), 0),
+        ];
+        let mut descriptor = descriptor();
+        descriptor.dependencies = PluginDependencyList::from_static(&DEPENDENCIES);
+        match validate(&descriptor) {
+            Err(Error::InvalidMetadata { source, .. }) => {
+                assert!(matches!(
+                    source.as_ref(),
+                    MetadataError::DuplicateDependency { .. }
+                ));
+            }
+            other => panic!("expected duplicate dependency error, got {other:?}"),
+        }
     }
 }

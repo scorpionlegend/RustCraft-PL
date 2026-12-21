@@ -234,6 +234,17 @@ fn temp_library_path(label: &str) -> PathBuf {
     directory.join(rcpl_loader::library_file_name("invalid"))
 }
 
+#[cfg(feature = "manifest-toml")]
+fn temp_manifest_path(label: &str) -> PathBuf {
+    let directory = std::env::temp_dir().join(format!(
+        "rcpl-native-manifest-{label}-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    directory.join("manifest.toml")
+}
+
 #[test]
 fn healthy_plugin_runs_through_full_lifecycle() {
     let (mut manager, host) = manager_with_host();
@@ -658,6 +669,72 @@ fn artifact_hook_failure_at_load_sets_validation_state() {
             ..
         })
     ));
+}
+
+#[cfg(feature = "manifest-toml")]
+#[test]
+fn malformed_manifest_metadata_is_rejected() {
+    let path = temp_manifest_path("malformed");
+    fs::write(&path, "id = [").unwrap();
+    let mut manager = PluginManager::builder()
+        .metadata_source(Arc::new(rcpl_runtime::ManifestMetadataSource::toml_at(
+            path.clone(),
+        )))
+        .build();
+    let error = manager.register_library(&fixtures().healthy).unwrap_err();
+    match error {
+        Error::InvalidMetadata { source, .. } => assert!(matches!(
+            source.as_ref(),
+            rcpl_runtime::MetadataError::MetadataSourceFailed { .. }
+        )),
+        other => panic!("expected malformed manifest error, got {other}"),
+    }
+    let _ = fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[cfg(feature = "manifest-toml")]
+#[test]
+fn conflicting_manifest_metadata_is_rejected() {
+    let path = temp_manifest_path("conflicting");
+    fs::write(&path, "id = \"com.example.other\"\n").unwrap();
+    let mut manager = PluginManager::builder()
+        .metadata_source(Arc::new(rcpl_runtime::ManifestMetadataSource::toml_at(
+            path.clone(),
+        )))
+        .build();
+    let error = manager.register_library(&fixtures().healthy).unwrap_err();
+    match error {
+        Error::InvalidMetadata { source, .. } => match source.as_ref() {
+            rcpl_runtime::MetadataError::MetadataConflict { field, .. } => {
+                assert_eq!(*field, "plugin_id");
+            }
+            other => panic!("expected metadata conflict, got {other:?}"),
+        },
+        other => panic!("expected conflicting manifest error, got {other}"),
+    }
+    let _ = fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[cfg(feature = "manifest-toml")]
+#[test]
+fn oversized_manifest_metadata_is_rejected() {
+    let path = temp_manifest_path("oversized");
+    fs::write(&path, format!("description = \"{}\"\n", "x".repeat(20_000))).unwrap();
+    let mut manager = PluginManager::builder()
+        .metadata_source(Arc::new(rcpl_runtime::ManifestMetadataSource::toml_at(
+            path.clone(),
+        )))
+        .metadata_merge_policy(rcpl_runtime::MetadataMergePolicy::SourceAuthoritative)
+        .build();
+    let error = manager.register_library(&fixtures().healthy).unwrap_err();
+    match error {
+        Error::InvalidMetadata { source, .. } => assert!(matches!(
+            source.as_ref(),
+            rcpl_runtime::MetadataError::DescriptionTooLong { .. }
+        )),
+        other => panic!("expected oversized manifest error, got {other}"),
+    }
+    let _ = fs::remove_dir_all(path.parent().unwrap());
 }
 
 #[test]

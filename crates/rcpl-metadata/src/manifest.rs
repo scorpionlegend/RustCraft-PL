@@ -279,6 +279,18 @@ mod tests {
 
     #[cfg(feature = "manifest-toml")]
     #[test]
+    fn malformed_toml_manifest_is_rejected() {
+        assert!(PluginManifest::from_toml_str("id = [").is_err());
+    }
+
+    #[cfg(feature = "manifest-json")]
+    #[test]
+    fn malformed_json_manifest_is_rejected() {
+        assert!(PluginManifest::from_json_str("{").is_err());
+    }
+
+    #[cfg(feature = "manifest-toml")]
+    #[test]
     fn toml_manifest_parses_and_reads_sidecar() {
         let input = r#"
 id = "com.example.demo"

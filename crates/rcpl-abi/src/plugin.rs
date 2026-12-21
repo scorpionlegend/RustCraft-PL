@@ -303,6 +303,19 @@ mod tests {
     }
 
     #[test]
+    fn oversized_dependency_list_is_rejected_before_reading() {
+        let list = PluginDependencyList {
+            ptr: core::ptr::NonNull::<PluginDependency>::dangling().as_ptr(),
+            len: MAX_ABI_LIST_LEN + 1,
+        };
+        // SAFETY: the length check happens before the pointer is read.
+        assert!(matches!(
+            unsafe { list.as_slice() },
+            Err(AbiListError::TooLong)
+        ));
+    }
+
+    #[test]
     fn dependency_flag_helpers() {
         let dep = PluginDependency::new(
             RcplStr::from_static("a"),

@@ -1181,6 +1181,63 @@ mod tests {
     }
 
     #[test]
+    fn requirements_reject_oversized_metadata() {
+        let requirements = MetadataRequirements {
+            max_name_len: 3,
+            max_description_len: 3,
+            max_authors: 1,
+            max_capabilities: 1,
+            max_dependencies: 1,
+            ..MetadataRequirements::default()
+        };
+
+        let mut oversized_name = metadata("a");
+        oversized_name.name = "long".into();
+        assert!(matches!(
+            requirements.validate(&oversized_name),
+            Err(MetadataError::NameTooLong { .. })
+        ));
+
+        let mut oversized_description = metadata("a");
+        oversized_description.name = "A".into();
+        oversized_description.description = "long".into();
+        assert!(matches!(
+            requirements.validate(&oversized_description),
+            Err(MetadataError::DescriptionTooLong { .. })
+        ));
+
+        let mut too_many_authors = metadata("a");
+        too_many_authors.name = "A".into();
+        too_many_authors.authors = vec!["a".into(), "b".into()];
+        assert!(matches!(
+            requirements.validate(&too_many_authors),
+            Err(MetadataError::TooManyAuthors { .. })
+        ));
+
+        let mut too_many_capabilities = metadata("a");
+        too_many_capabilities.name = "A".into();
+        too_many_capabilities.add_capability("one");
+        too_many_capabilities.add_capability("two");
+        assert!(matches!(
+            requirements.validate(&too_many_capabilities),
+            Err(MetadataError::TooManyCapabilities { .. })
+        ));
+
+        let mut too_many_dependencies = metadata("a");
+        too_many_dependencies.name = "A".into();
+        too_many_dependencies
+            .dependencies
+            .push(DependencySpec::parse("b", "^1", false).unwrap());
+        too_many_dependencies
+            .dependencies
+            .push(DependencySpec::parse("c", "^1", false).unwrap());
+        assert!(matches!(
+            requirements.validate(&too_many_dependencies),
+            Err(MetadataError::TooManyDependencies { .. })
+        ));
+    }
+
+    #[test]
     fn empty_capability_is_rejected() {
         let mut metadata = metadata("a");
         metadata.add_capability("");

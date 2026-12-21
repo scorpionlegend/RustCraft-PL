@@ -235,6 +235,19 @@ mod tests {
     }
 
     #[test]
+    fn oversized_list_is_rejected_before_reading() {
+        let list = RcplStrList {
+            ptr: core::ptr::NonNull::<RcplStr>::dangling().as_ptr(),
+            len: MAX_ABI_LIST_LEN + 1,
+        };
+        // SAFETY: the length check happens before the pointer is read.
+        assert!(matches!(
+            unsafe { list.as_slice() },
+            Err(AbiListError::TooLong)
+        ));
+    }
+
+    #[test]
     fn oversized_string_is_rejected_before_reading() {
         let value = RcplStr {
             ptr: core::ptr::NonNull::<u8>::dangling().as_ptr(),
