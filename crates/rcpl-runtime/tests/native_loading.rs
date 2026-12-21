@@ -692,6 +692,64 @@ fn malformed_manifest_metadata_is_rejected() {
     let _ = fs::remove_dir_all(path.parent().unwrap());
 }
 
+#[cfg(all(feature = "manifest-toml", feature = "manifest-json"))]
+#[test]
+fn toml_and_json_manifests_feed_the_same_runtime() {
+    let toml_path = temp_manifest_path("both-toml");
+    let json_path = toml_path.with_file_name("manifest.json");
+    fs::write(
+        &toml_path,
+        "capabilities = [\"test.toml\"]\nextensions = { \"test.toml\" = \"yes\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        &json_path,
+        r#"{"capabilities":["test.json"],"extensions":{"test.json":"yes"}}"#,
+    )
+    .unwrap();
+
+    let mut manager = PluginManager::builder()
+        .metadata_source(Arc::new(rcpl_runtime::ManifestMetadataSource::toml_at(
+            toml_path.clone(),
+        )))
+        .metadata_source(Arc::new(rcpl_runtime::ManifestMetadataSource::json_at(
+            json_path.clone(),
+        )))
+        .build();
+    let plugin = manager.register_library(&fixtures().healthy).unwrap();
+    let record = manager.plugin(&plugin).unwrap();
+    assert!(record.metadata().has_capability("test.toml"));
+    assert!(record.metadata().has_capability("test.json"));
+    assert_eq!(
+        record
+            .extensions()
+            .get::<String>("test.toml")
+            .map(String::as_str),
+        Some("yes")
+    );
+    assert_eq!(
+        record
+            .extensions()
+            .get::<String>("test.json")
+            .map(String::as_str),
+        Some("yes")
+    );
+    assert!(record
+        .metadata_sources()
+        .iter()
+        .any(|source| source == "toml-manifest"));
+    assert!(record
+        .metadata_sources()
+        .iter()
+        .any(|source| source == "json-manifest"));
+
+    manager.load(&plugin).unwrap();
+    manager.start(&plugin).unwrap();
+    manager.unload(&plugin).unwrap();
+
+    let _ = fs::remove_dir_all(toml_path.parent().unwrap());
+}
+
 #[cfg(feature = "manifest-toml")]
 #[test]
 fn conflicting_manifest_metadata_is_rejected() {
