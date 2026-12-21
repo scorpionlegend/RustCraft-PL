@@ -2,7 +2,8 @@ use crate::{
     descriptor::NativePlugin,
     error::{Error, PluginAction},
     host::{
-        HostRuntime, HostServices, NoopHostServices, PluginContext, PluginEvent, PluginEventKind,
+        CorrelationId, HostRuntime, HostServices, NoopHostServices, PluginContext, PluginEvent,
+        PluginEventKind,
     },
     loaded::LoadedPlugin,
     policy::{AllowAllPolicy, PluginArtifact, PluginCandidate, PluginPolicy},
@@ -145,6 +146,7 @@ impl PluginManagerBuilder {
             host_runtime: HostRuntime::new(self.services),
             policy: self.policy,
             metadata_resolver: self.metadata_resolver,
+            next_correlation_id: 1,
         }
     }
 }
@@ -362,6 +364,7 @@ pub struct PluginManager {
     host_runtime: Arc<HostRuntime>,
     policy: Arc<dyn PluginPolicy>,
     metadata_resolver: MetadataResolver,
+    next_correlation_id: u64,
 }
 
 impl PluginManager {
@@ -625,8 +628,9 @@ impl PluginManager {
             return Err(error);
         }
 
+        let correlation_id = self.next_correlation_id();
         self.set_state(id, PluginState::Loading);
-        self.emit(PluginEventKind::Loading, id);
+        self.emit_correlated(PluginEventKind::Loading, id, correlation_id);
 
         let native = match NativePlugin::open(
             &path,
@@ -639,7 +643,7 @@ impl PluginManager {
                     Error::Loader(_) => FailureStage::Loading,
                     _ => FailureStage::Inspection,
                 };
-                self.record_failure(id, stage, error.to_string());
+                self.record_failure_with(id, stage, error.to_string(), Some(correlation_id));
                 return Err(error);
             }
         };
@@ -648,7 +652,12 @@ impl PluginManager {
                 id: id.clone(),
                 path: path.clone(),
             };
-            self.record_failure(id, FailureStage::Inspection, error.to_string());
+            self.record_failure_with(
+                id,
+                FailureStage::Inspection,
+                error.to_string(),
+                Some(correlation_id),
+            );
             return Err(error);
         }
 
@@ -656,13 +665,18 @@ impl PluginManager {
         let loaded = match LoadedPlugin::load(native, self.host_runtime.clone(), host_api) {
             Ok(loaded) => loaded,
             Err(error) => {
-                self.record_failure(id, FailureStage::Initialization, error.to_string());
+                self.record_failure_with(
+                    id,
+                    FailureStage::Initialization,
+                    error.to_string(),
+                    Some(correlation_id),
+                );
                 return Err(error);
             }
         };
         self.loaded.insert(id.clone(), loaded);
         self.set_state(id, PluginState::Loaded);
-        self.emit(PluginEventKind::Loaded, id);
+        self.emit_correlated(PluginEventKind::Loaded, id, correlation_id);
         Ok(())
     }
 
@@ -700,8 +714,9 @@ impl PluginManager {
         }
         self.validate_required_dependencies(id)?;
 
+        let correlation_id = self.next_correlation_id();
         self.set_state(id, PluginState::Starting);
-        self.emit(PluginEventKind::Starting, id);
+        self.emit_correlated(PluginEventKind::Starting, id, correlation_id);
         let result = self
             .loaded
             .get_mut(id)
@@ -710,11 +725,16 @@ impl PluginManager {
         match result {
             Ok(()) => {
                 self.set_state(id, PluginState::Active);
-                self.emit(PluginEventKind::Started, id);
+                self.emit_correlated(PluginEventKind::Started, id, correlation_id);
                 Ok(())
             }
             Err(error) => {
-                self.record_failure(id, FailureStage::Start, error.to_string());
+                self.record_failure_with(
+                    id,
+                    FailureStage::Start,
+                    error.to_string(),
+                    Some(correlation_id),
+                );
                 Err(error)
             }
         }
@@ -753,8 +773,9 @@ impl PluginManager {
             });
         }
 
+        let correlation_id = self.next_correlation_id();
         self.set_state(id, PluginState::Stopping);
-        self.emit(PluginEventKind::Stopping, id);
+        self.emit_correlated(PluginEventKind::Stopping, id, correlation_id);
         let result = self
             .loaded
             .get_mut(id)
@@ -763,11 +784,16 @@ impl PluginManager {
         match result {
             Ok(()) => {
                 self.set_state(id, PluginState::Stopped);
-                self.emit(PluginEventKind::Stopped, id);
+                self.emit_correlated(PluginEventKind::Stopped, id, correlation_id);
                 Ok(())
             }
             Err(error) => {
-                self.record_failure(id, FailureStage::Stop, error.to_string());
+                self.record_failure_with(
+                    id,
+                    FailureStage::Stop,
+                    error.to_string(),
+                    Some(correlation_id),
+                );
                 Err(error)
             }
         }
@@ -800,21 +826,27 @@ impl PluginManager {
             self.stop(id)?;
         }
 
+        let correlation_id = self.next_correlation_id();
         self.set_state(id, PluginState::Unloading);
-        self.emit(PluginEventKind::Unloading, id);
+        self.emit_correlated(PluginEventKind::Unloading, id, correlation_id);
         let result = self
             .loaded
             .get_mut(id)
             .expect("loaded instance was checked")
             .prepare_unload();
         if let Err(error) = result {
-            self.record_failure(id, FailureStage::Unload, error.to_string());
+            self.record_failure_with(
+                id,
+                FailureStage::Unload,
+                error.to_string(),
+                Some(correlation_id),
+            );
             return Err(error);
         }
         let loaded = self.loaded.remove(id);
         drop(loaded);
         self.set_state(id, PluginState::Unloaded);
-        self.emit(PluginEventKind::Unloaded, id);
+        self.emit_correlated(PluginEventKind::Unloaded, id, correlation_id);
         Ok(())
     }
 
@@ -1089,13 +1121,29 @@ impl PluginManager {
     }
 
     fn record_failure(&mut self, id: &PluginId, stage: FailureStage, message: String) {
+        self.record_failure_with(id, stage, message, None);
+    }
+
+    fn record_failure_with(
+        &mut self,
+        id: &PluginId,
+        stage: FailureStage,
+        message: String,
+        correlation_id: Option<CorrelationId>,
+    ) {
         if let Some(record) = self.records.get_mut(id) {
             record.state = PluginState::Failed {
                 stage,
                 message: message.clone(),
             };
         }
-        self.emit_failure(id, stage, &message);
+        self.emit_failure(id, stage, &message, correlation_id);
+    }
+
+    fn next_correlation_id(&mut self) -> CorrelationId {
+        let id = CorrelationId::new(self.next_correlation_id);
+        self.next_correlation_id = self.next_correlation_id.wrapping_add(1);
+        id
     }
 
     fn plugin_context(&self, id: &PluginId) -> Option<PluginContext> {
@@ -1109,15 +1157,39 @@ impl PluginManager {
     }
 
     fn emit(&self, kind: PluginEventKind, id: &PluginId) {
+        self.emit_with_correlation(kind, id, None);
+    }
+
+    fn emit_correlated(&self, kind: PluginEventKind, id: &PluginId, correlation_id: CorrelationId) {
+        self.emit_with_correlation(kind, id, Some(correlation_id));
+    }
+
+    fn emit_with_correlation(
+        &self,
+        kind: PluginEventKind,
+        id: &PluginId,
+        correlation_id: Option<CorrelationId>,
+    ) {
         if let Some(context) = self.plugin_context(id) {
-            self.host_runtime.emit(&PluginEvent::new(kind, context));
+            self.host_runtime
+                .emit(&PluginEvent::new(kind, context, correlation_id));
         }
     }
 
-    fn emit_failure(&self, id: &PluginId, stage: FailureStage, message: &str) {
+    fn emit_failure(
+        &self,
+        id: &PluginId,
+        stage: FailureStage,
+        message: &str,
+        correlation_id: Option<CorrelationId>,
+    ) {
         if let Some(context) = self.plugin_context(id) {
-            self.host_runtime
-                .emit(&PluginEvent::failed(context, stage, message));
+            self.host_runtime.emit(&PluginEvent::failed(
+                context,
+                stage,
+                message,
+                correlation_id,
+            ));
         }
     }
 

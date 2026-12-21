@@ -162,6 +162,30 @@ impl PluginEventFailure {
     }
 }
 
+/// Opaque identifier grouping events from one lifecycle sequence.
+///
+/// IDs are unique within a manager's lifetime and are not globally unique
+/// across processes or restarts.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct CorrelationId(u64);
+
+impl CorrelationId {
+    pub(crate) const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    /// Returns the raw identifier for logging.
+    pub const fn as_u64(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for CorrelationId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
 /// Structured event emitted by the plugin manager.
 ///
 /// Hosts receive these through [`HostServices::event`]. They are separate from
@@ -172,14 +196,20 @@ pub struct PluginEvent {
     kind: PluginEventKind,
     context: PluginContext,
     failure: Option<PluginEventFailure>,
+    correlation_id: Option<CorrelationId>,
 }
 
 impl PluginEvent {
-    pub(crate) fn new(kind: PluginEventKind, context: PluginContext) -> Self {
+    pub(crate) fn new(
+        kind: PluginEventKind,
+        context: PluginContext,
+        correlation_id: Option<CorrelationId>,
+    ) -> Self {
         Self {
             kind,
             context,
             failure: None,
+            correlation_id,
         }
     }
 
@@ -187,6 +217,7 @@ impl PluginEvent {
         context: PluginContext,
         stage: FailureStage,
         message: impl Into<String>,
+        correlation_id: Option<CorrelationId>,
     ) -> Self {
         Self {
             kind: PluginEventKind::Failed,
@@ -195,6 +226,7 @@ impl PluginEvent {
                 stage,
                 message: message.into(),
             }),
+            correlation_id,
         }
     }
 
@@ -211,6 +243,11 @@ impl PluginEvent {
     /// Returns failure detail for a `Failed` event.
     pub fn failure(&self) -> Option<&PluginEventFailure> {
         self.failure.as_ref()
+    }
+
+    /// Returns the optional lifecycle-sequence correlation ID.
+    pub fn correlation_id(&self) -> Option<CorrelationId> {
+        self.correlation_id
     }
 }
 

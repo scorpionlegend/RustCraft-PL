@@ -2,7 +2,7 @@
 //! through the runtime.
 
 use rcpl_runtime::{
-    ActivationOptions, Error, FailureStage, HostServices, LogLevel, MetadataOverlay,
+    ActivationOptions, CorrelationId, Error, FailureStage, HostServices, LogLevel, MetadataOverlay,
     MetadataSource, MetadataSourceContext, MetadataSourceError, PluginAction, PluginArtifact,
     PluginCandidate, PluginEvent, PluginEventKind, PluginId, PluginManager, PluginPolicy,
     PluginState, PolicyError, RecoveryOutcome,
@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 #[derive(Default)]
 struct CapturingHost {
     logs: Mutex<Vec<String>>,
-    events: Mutex<Vec<(PluginEventKind, PluginId)>>,
+    events: Mutex<Vec<(PluginEventKind, PluginId, Option<CorrelationId>)>>,
     plugin_events: Mutex<Vec<String>>,
 }
 
@@ -29,10 +29,11 @@ impl HostServices for CapturingHost {
     }
 
     fn event(&self, event: &PluginEvent) {
-        self.events
-            .lock()
-            .unwrap()
-            .push((event.kind(), event.context().plugin_id().clone()));
+        self.events.lock().unwrap().push((
+            event.kind(),
+            event.context().plugin_id().clone(),
+            event.correlation_id(),
+        ));
     }
 
     fn plugin_event(&self, event: &str, payload: &str) {
@@ -289,7 +290,7 @@ fn healthy_plugin_runs_through_full_lifecycle() {
     );
 
     let events = host.events.lock().unwrap().clone();
-    let kinds: Vec<PluginEventKind> = events.iter().map(|(kind, _)| *kind).collect();
+    let kinds: Vec<PluginEventKind> = events.iter().map(|(kind, _, _)| *kind).collect();
     assert_eq!(
         kinds,
         [
@@ -304,7 +305,26 @@ fn healthy_plugin_runs_through_full_lifecycle() {
             PluginEventKind::Unloaded,
         ]
     );
-    assert!(events.iter().all(|(_, event_id)| event_id == &plugin));
+    assert!(events.iter().all(|(_, event_id, _)| event_id == &plugin));
+
+    let correlations: Vec<Option<CorrelationId>> = events
+        .iter()
+        .map(|(_, _, correlation)| *correlation)
+        .collect();
+    assert_eq!(correlations[0], None);
+    for pair in [(1, 2), (3, 4), (5, 6), (7, 8)] {
+        assert!(correlations[pair.0].is_some());
+        assert_eq!(correlations[pair.0], correlations[pair.1]);
+    }
+    let groups = [
+        correlations[1].unwrap(),
+        correlations[3].unwrap(),
+        correlations[5].unwrap(),
+        correlations[7].unwrap(),
+    ];
+    for (index, group) in groups.iter().enumerate() {
+        assert!(!groups[..index].contains(group));
+    }
 }
 
 #[test]
@@ -516,11 +536,23 @@ fn failed_initialization_record_can_be_recovered() {
 
 #[test]
 fn failed_start_instance_can_be_recovered_safely() {
-    let (mut manager, _host) = manager_with_host();
+    let (mut manager, host) = manager_with_host();
     let plugin = manager.register_library(&fixtures().failing_start).unwrap();
     manager.load(&plugin).unwrap();
     manager.start(&plugin).unwrap_err();
     assert!(manager.is_loaded(&plugin));
+
+    let events = host.events.lock().unwrap().clone();
+    let starting = events
+        .iter()
+        .find(|(kind, _, _)| *kind == PluginEventKind::Starting)
+        .expect("starting event");
+    let failed = events
+        .iter()
+        .find(|(kind, _, _)| *kind == PluginEventKind::Failed)
+        .expect("failed event");
+    assert!(starting.2.is_some());
+    assert_eq!(starting.2, failed.2);
     assert!(matches!(
         manager.state(&plugin),
         Some(PluginState::Failed {
@@ -537,9 +569,21 @@ fn failed_start_instance_can_be_recovered_safely() {
 
 #[test]
 fn initialization_failure_is_reported_without_loading() {
-    let (mut manager, _host) = manager_with_host();
+    let (mut manager, host) = manager_with_host();
     let failing = manager.register_library(&fixtures().failing_init).unwrap();
     let error = manager.load(&failing).unwrap_err();
+
+    let events = host.events.lock().unwrap().clone();
+    let loading = events
+        .iter()
+        .find(|(kind, _, _)| *kind == PluginEventKind::Loading)
+        .expect("loading event");
+    let failed = events
+        .iter()
+        .find(|(kind, _, _)| *kind == PluginEventKind::Failed)
+        .expect("failed event");
+    assert!(loading.2.is_some());
+    assert_eq!(loading.2, failed.2);
     assert!(matches!(
         error,
         Error::PluginCall {

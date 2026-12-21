@@ -643,6 +643,22 @@ carries the plugin id, canonical library path, and ABI version. Failure events
 carry a `PluginEventFailure` with the stage and diagnostic message. Match on
 these values rather than debug output.
 
+Lifecycle sequences also carry an optional `CorrelationId`:
+
+- load: `Loading` and `Loaded` or `Failed`
+- start: `Starting` and `Started` or `Failed`
+- stop: `Stopping` and `Stopped` or `Failed`
+- unload: `Unloading` and `Unloaded` or `Failed`
+
+One-shot events such as `Discovered` have no correlation id. IDs are unique
+within a manager's lifetime, not globally across processes or restarts.
+
+```rust
+if let Some(correlation) = event.correlation_id() {
+    println!("sequence {correlation}");
+}
+```
+
 The three channels are separate so a host can route them differently.
 
 ## Threading
