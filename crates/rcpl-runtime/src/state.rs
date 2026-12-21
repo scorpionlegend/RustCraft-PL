@@ -6,6 +6,7 @@ use std::fmt;
 /// example when `start` failed). The manager's loaded-plugin table is the
 /// authoritative resource tracker; use [`crate::PluginManager::is_loaded`].
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum PluginState {
     /// Metadata was inspected and the plugin was registered.
     Discovered,
@@ -70,6 +71,7 @@ impl fmt::Display for PluginState {
 
 /// Stage of plugin processing that can fail.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum FailureStage {
     /// Library or descriptor inspection.
     Inspection,

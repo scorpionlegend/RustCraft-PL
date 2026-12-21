@@ -152,6 +152,7 @@ impl fmt::Debug for RcplStrList {
 
 /// Failure while reading an [`RcplStr`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum AbiStringError {
     /// A non-empty string had a null pointer.
     NullPointer,
@@ -173,6 +174,7 @@ impl fmt::Display for AbiStringError {
 
 /// Failure while reading a list from the ABI.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum AbiListError {
     /// A non-empty list had a null pointer.
     NullPointer,

@@ -121,6 +121,11 @@ resolves the root and its transitive dependencies, and loads/starts them in
 dependency-first order. `activate_all` does the same for all enabled plugins
 and returns a per-plugin report instead of hiding one failure.
 
+`activate_all_with(ActivationOptions { rollback_on_failure: true })` stops at
+the first failure and unloads the plugins activated by that batch in reverse
+order. Rollback is best effort: it cannot undo plugin side effects and stops if
+an unload fails. Plugins active before the batch are never rolled back.
+
 ### 6. Shutdown and unload
 
 `stop` calls the plugin's stop entry point. `unload` stops if needed, calls
@@ -128,6 +133,10 @@ and returns a per-plugin report instead of hiding one failure.
 Dependents are unloaded before dependencies. Direct `stop` or `unload` of a
 plugin that a loaded dependent still uses is refused with `PluginInUse`; use
 `shutdown_all` for dependency-ordered teardown.
+
+`PluginManager::recover` provides a safe recovery path for failed records. It
+resets a failed record when no instance is loaded, and unloads an instance
+after a failed start. It refuses after a failed stop or unload.
 
 If `stop` fails, RCPL treats the plugin as potentially still executing:
 
@@ -210,12 +219,18 @@ graph.
   calls made through one manager.
 - A plugin instance is not assumed to be thread-safe.
 - `HostServices` implementations must be `Send + Sync`; plugins may call host
-  callbacks from their own threads while active.
+  callbacks from their own threads while active. The runtime's callback bridge
+  is exercised from multiple threads in tests.
 - ABI contracts require a plugin's stop function to stop and join its work
   before returning success.
 - RCPL does not migrate a plugin instance between threads on its own.
 - `PluginManager` is intentionally not required to be `Send`; hosts keep it on
-  one owning thread unless their plugin contract permits migration.
+  one owning thread unless their plugin contract permits migration. A
+  compile-fail documentation test records this contract.
+- `ResolvedSymbol` borrows the manager so host-defined API calls cannot race
+  with stop or unload.
+- The plugin SDK's `Host` wrapper is `Send + Sync` because host callbacks are
+  required to be thread-safe.
 
 ## Failure philosophy
 

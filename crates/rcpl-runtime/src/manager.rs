@@ -1,6 +1,6 @@
 use crate::{
     descriptor::NativePlugin,
-    error::Error,
+    error::{Error, PluginAction},
     host::{HostRuntime, HostServices, NoopHostServices, PluginEvent},
     loaded::LoadedPlugin,
     policy::{AllowAllPolicy, PluginCandidate, PluginPolicy},
@@ -221,21 +221,43 @@ pub struct PluginFailure {
     pub error: Error,
 }
 
+/// Options for batch activation.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ActivationOptions {
+    /// Stop at the first failure and unload plugins activated by this batch.
+    ///
+    /// Rollback is best effort: plugin side effects cannot be undone, and
+    /// rollback stops if unloading a plugin fails. Plugins that were already
+    /// active before the batch are never rolled back.
+    pub rollback_on_failure: bool,
+}
+
 /// Result of activating all enabled plugins.
 #[derive(Debug, Default)]
 pub struct ActivationReport {
     /// Plugins activated by this operation.
+    ///
+    /// When rollback was requested, entries can also appear in `rolled_back`.
     pub activated: Vec<PluginId>,
     /// Plugins that were already active.
     pub already_active: Vec<PluginId>,
     /// Per-plugin failures.
     pub failures: Vec<PluginFailure>,
+    /// Plugins unloaded by rollback, in unload order.
+    pub rolled_back: Vec<PluginId>,
+    /// Failures encountered while rolling back.
+    pub rollback_failures: Vec<PluginFailure>,
 }
 
 impl ActivationReport {
     /// Returns whether no plugin failed.
     pub fn is_clean(&self) -> bool {
-        self.failures.is_empty()
+        self.failures.is_empty() && self.rollback_failures.is_empty()
+    }
+
+    /// Returns whether rollback was attempted and completed without error.
+    pub fn rollback_succeeded(&self) -> bool {
+        !self.rolled_back.is_empty() && self.rollback_failures.is_empty()
     }
 }
 
@@ -255,12 +277,37 @@ impl ShutdownReport {
     }
 }
 
+/// What a recovery operation did.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum RecoveryOutcome {
+    /// There was no live instance; the failed record was reset to `Unloaded`.
+    RecordReset,
+    /// A loaded instance was safely destroyed and its library unloaded.
+    InstanceUnloaded,
+}
+
 /// Native plugin manager.
 ///
 /// The manager owns metadata records, loaded instances, host policy, and the
 /// ABI bridge. Methods require `&mut self`, which serializes plugin lifecycle
 /// calls. It is intentionally not an application runtime: plugins receive only
 /// the generic host services the application chooses to expose.
+///
+/// # Thread affinity
+///
+/// Native plugins can have thread affinity, so the manager is intentionally
+/// not required to be [`Send`]. Keep it on one owning thread unless the host
+/// has a plugin contract that explicitly permits migration. Host callbacks may
+/// still be invoked from plugin-created threads, and [`crate::HostServices`]
+/// must be thread-safe.
+///
+/// This does not compile:
+///
+/// ```compile_fail
+/// let manager = rcpl_runtime::PluginManager::default();
+/// let _ = std::thread::spawn(move || drop(manager));
+/// ```
 pub struct PluginManager {
     config: ManagerConfig,
     records: BTreeMap<PluginId, PluginRecord>,
@@ -340,6 +387,19 @@ impl PluginManager {
     /// The host must know the symbol's ABI and signature before casting
     /// [`ResolvedSymbol::as_ptr`]. Raw symbol access is inherently unsafe; use
     /// `#[repr(C)]` types and document the host/plugin contract.
+    ///
+    /// The borrow prevents lifecycle changes while the symbol is live:
+    ///
+    /// ```compile_fail
+    /// use rcpl_runtime::{PluginId, PluginManager};
+    ///
+    /// fn demo(manager: &mut PluginManager, id: &PluginId) -> Result<(), rcpl_runtime::Error> {
+    ///     let symbol = manager.resolve_symbol(id, "myapp_plugin_api_v1")?;
+    ///     manager.unload(id)?;
+    ///     let _ = symbol;
+    ///     Ok(())
+    /// }
+    /// ```
     pub fn resolve_symbol(
         &mut self,
         id: &PluginId,
@@ -353,7 +413,7 @@ impl PluginManager {
             .clone();
         let plugin = self.loaded.get(id).ok_or_else(|| Error::InvalidState {
             id: id.clone(),
-            action: "resolve a symbol from",
+            action: PluginAction::ResolveSymbol,
             state,
         })?;
         let address = plugin.resolve_symbol(name)?;
@@ -447,7 +507,7 @@ impl PluginManager {
         if !enabled && self.loaded.contains_key(id) {
             return Err(Error::InvalidState {
                 id: id.clone(),
-                action: "disable",
+                action: PluginAction::Disable,
                 state: record.state.clone(),
             });
         }
@@ -554,14 +614,14 @@ impl PluginManager {
         if !matches!(state, PluginState::Loaded) {
             return Err(Error::InvalidState {
                 id: id.clone(),
-                action: "start",
+                action: PluginAction::Start,
                 state,
             });
         }
         if !self.loaded.contains_key(id) {
             return Err(Error::InvalidState {
                 id: id.clone(),
-                action: "start",
+                action: PluginAction::Start,
                 state: PluginState::Discovered,
             });
         }
@@ -601,7 +661,7 @@ impl PluginManager {
             _ => {
                 return Err(Error::InvalidState {
                     id: id.clone(),
-                    action: "stop",
+                    action: PluginAction::Stop,
                     state,
                 });
             }
@@ -609,7 +669,7 @@ impl PluginManager {
         if !self.loaded.contains_key(id) {
             return Err(Error::InvalidState {
                 id: id.clone(),
-                action: "stop",
+                action: PluginAction::Stop,
                 state: PluginState::Discovered,
             });
         }
@@ -651,7 +711,7 @@ impl PluginManager {
                 Some(PluginState::Unloaded) => Ok(()),
                 Some(state) => Err(Error::InvalidState {
                     id: id.clone(),
-                    action: "unload",
+                    action: PluginAction::Unload,
                     state: state.clone(),
                 }),
                 None => Err(Error::UnknownPlugin { id: id.clone() }),
@@ -715,18 +775,109 @@ impl PluginManager {
     ///
     /// Resolution errors abort the batch. Individual plugin failures are
     /// collected so one broken plugin does not hide the rest of the report.
+    /// No rollback is performed.
     pub fn activate_all(&mut self) -> Result<ActivationReport, Error> {
+        self.activate_all_with(ActivationOptions::default())
+    }
+
+    /// Resolves and activates every enabled plugin with explicit options.
+    ///
+    /// With [`ActivationOptions::rollback_on_failure`], the batch stops at the
+    /// first failure and unloads plugins activated during this call in reverse
+    /// activation order. Rollback does not undo plugin side effects and stops
+    /// if an unload fails.
+    pub fn activate_all_with(
+        &mut self,
+        options: ActivationOptions,
+    ) -> Result<ActivationReport, Error> {
         let graph = self.enabled_dependency_graph()?;
         let resolution = graph.resolve_all(&self.config.resolution_options)?;
         let mut report = ActivationReport::default();
+        let mut rollback_targets = Vec::new();
         for id in resolution.order {
-            match self.activate_single(&id) {
-                Ok(true) => report.activated.push(id),
+            let result = self.activate_single(&id);
+            match result {
+                Ok(true) => {
+                    rollback_targets.push(id.clone());
+                    report.activated.push(id);
+                }
                 Ok(false) => report.already_active.push(id),
-                Err(error) => report.failures.push(PluginFailure { id, error }),
+                Err(error) => {
+                    if self.is_loaded(&id) {
+                        rollback_targets.push(id.clone());
+                    }
+                    let failed = PluginFailure { id, error };
+                    report.failures.push(failed);
+                    if options.rollback_on_failure {
+                        self.rollback_activation(&mut report, rollback_targets);
+                        break;
+                    }
+                }
             }
         }
         Ok(report)
+    }
+
+    /// Rolls back activations in reverse order.
+    fn rollback_activation(&mut self, report: &mut ActivationReport, targets: Vec<PluginId>) {
+        for id in targets.into_iter().rev() {
+            if !self.loaded.contains_key(&id) {
+                continue;
+            }
+            match self.unload(&id) {
+                Ok(()) => report.rolled_back.push(id),
+                Err(error) => {
+                    report.rollback_failures.push(PluginFailure { id, error });
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Recovers a plugin record after a failure.
+    ///
+    /// If no instance is loaded, the failed record is reset to `Unloaded` so it
+    /// can be inspected or retried. If an instance is loaded after a failed
+    /// start, it is unloaded through the normal safe path.
+    ///
+    /// Recovery refuses when a stop or unload failed. In that case plugin code
+    /// may still be executing, and unloading would be unsafe.
+    pub fn recover(&mut self, id: &PluginId) -> Result<RecoveryOutcome, Error> {
+        let state = self
+            .records
+            .get(id)
+            .ok_or_else(|| Error::UnknownPlugin { id: id.clone() })?
+            .state
+            .clone();
+        if !matches!(state, PluginState::Failed { .. }) {
+            return Err(Error::InvalidState {
+                id: id.clone(),
+                action: PluginAction::Recover,
+                state,
+            });
+        }
+        if self.loaded.contains_key(id) {
+            if matches!(
+                state,
+                PluginState::Failed {
+                    stage: FailureStage::Stop | FailureStage::Unload,
+                    ..
+                }
+            ) {
+                return Err(Error::InvalidState {
+                    id: id.clone(),
+                    action: PluginAction::Recover,
+                    state,
+                });
+            }
+            self.unload(id)?;
+            self.emit(PluginEvent::Recovered { id: id.clone() });
+            Ok(RecoveryOutcome::InstanceUnloaded)
+        } else {
+            self.set_state(id, PluginState::Unloaded);
+            self.emit(PluginEvent::Recovered { id: id.clone() });
+            Ok(RecoveryOutcome::RecordReset)
+        }
     }
 
     /// Stops and unloads loaded plugins, dependents before dependencies.
@@ -951,6 +1102,7 @@ fn collect_library_paths(
                     path: directory.clone(),
                     error: Error::Io {
                         path: directory,
+                        kind: error.kind(),
                         message: error.to_string(),
                     },
                 });
@@ -965,6 +1117,7 @@ fn collect_library_paths(
                     path: directory.clone(),
                     error: Error::Io {
                         path: directory.clone(),
+                        kind: error.kind(),
                         message: error.to_string(),
                     },
                 }),
@@ -979,6 +1132,7 @@ fn collect_library_paths(
                         path: path.clone(),
                         error: Error::Io {
                             path,
+                            kind: error.kind(),
                             message: error.to_string(),
                         },
                     });
@@ -998,6 +1152,7 @@ fn collect_library_paths(
                         path: path.clone(),
                         error: Error::Io {
                             path,
+                            kind: error.kind(),
                             message: error.to_string(),
                         },
                     }),

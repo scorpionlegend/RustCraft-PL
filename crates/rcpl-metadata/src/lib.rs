@@ -3,6 +3,24 @@
 //! This crate is deliberately independent of the dynamic loader and the
 //! runtime. A host can use these types to describe plugins from an ABI
 //! descriptor, a sidecar manifest, a package database, or any other source.
+//!
+//! ```
+//! use rcpl_metadata::{
+//!     parse_version, DependencySpec, MetadataRequirements, PluginId, PluginMetadata,
+//! };
+//!
+//! let mut metadata = PluginMetadata::new(
+//!     PluginId::new("com.example.demo")?,
+//!     "Demo plugin",
+//!     parse_version("1.2.3")?,
+//! );
+//! metadata.add_capability("demo.echo");
+//! metadata.add_dependency(DependencySpec::parse("com.example.base", "^0.1", false)?);
+//!
+//! let requirements = MetadataRequirements::default();
+//! requirements.validate(&metadata)?;
+//! # Ok::<(), rcpl_metadata::MetadataError>(())
+//! ```
 
 #![warn(missing_docs)]
 
@@ -304,6 +322,7 @@ impl MetadataRequirements {
 
 /// Metadata parsing or validation failure.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum MetadataError {
     /// Plugin identifier was malformed.
     InvalidPluginId {

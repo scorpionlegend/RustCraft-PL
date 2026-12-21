@@ -3,6 +3,29 @@
 //! The graph only contains plugins the host considers available. Excluding a
 //! disabled plugin from the graph therefore makes dependencies on it fail (or
 //! become optional notes), which is the intended host-controlled behavior.
+//!
+//! ```
+//! use rcpl_dependencies::{DependencyGraph, ResolutionOptions};
+//! use rcpl_metadata::{parse_version, DependencySpec, PluginId, PluginMetadata};
+//!
+//! let base = PluginMetadata::new(
+//!     PluginId::new("base")?,
+//!     "Base",
+//!     parse_version("1.2.0")?,
+//! );
+//! let mut app = PluginMetadata::new(
+//!     PluginId::new("app")?,
+//!     "App",
+//!     parse_version("1.0.0")?,
+//! );
+//! app.add_dependency(DependencySpec::parse("base", "^1", false)?);
+//!
+//! let graph = DependencyGraph::from_plugins([app, base])?;
+//! let resolution = graph.resolve_all(&ResolutionOptions::default())?;
+//! let order: Vec<&str> = resolution.order.iter().map(PluginId::as_str).collect();
+//! assert_eq!(order, ["base", "app"]);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 #![warn(missing_docs)]
 
@@ -330,6 +353,7 @@ fn sorted_dependencies(dependencies: &[DependencySpec]) -> Vec<&DependencySpec> 
 
 /// Dependency graph or resolution failure.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum DependencyError {
     /// Two metadata entries used the same identifier.
     DuplicatePlugin {

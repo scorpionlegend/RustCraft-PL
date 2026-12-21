@@ -10,13 +10,104 @@
 //! Every exported function catches panics with the SDK guard so unwinding can
 //! never cross the C ABI boundary.
 
-use rcpl_abi::{log_level, status, HostApi, PluginHandle, PluginHandlePtr, RcplError, RcplStatus};
+use example_api::{GreeterServiceV1, PluginApiV1, GREETER_SERVICE_NAME};
+use rcpl_abi::{
+    log_level, status, HostApi, PluginHandle, PluginHandlePtr, RcplError, RcplStatus, RcplStr,
+};
 use rcpl_sdk::{guard, guard_destroy, Host};
 
 struct EchoPlugin {
     host: Host,
     started: bool,
     echo_count: u64,
+}
+
+fn use_greeter_service(host: &Host) {
+    match host.acquire_service(GREETER_SERVICE_NAME) {
+        Ok(service) => {
+            let pointer = service.as_ptr();
+            if pointer.is_null() {
+                host.log(log_level::WARN, "greeter service returned a null pointer");
+            } else {
+                // SAFETY: the host returned this pointer for the greeter
+                // service contract, and the HostService keeps it alive.
+                let greeter = unsafe { &*pointer.cast::<GreeterServiceV1>() };
+                if !greeter.is_compatible() {
+                    host.log(log_level::WARN, "greeter service is incompatible");
+                } else {
+                    // SAFETY: the service table and context are live for the
+                    // duration of the HostService. The host trusts its own
+                    // service contract.
+                    match unsafe { greeter.greet("RCPL") } {
+                        Ok(()) => host.log(log_level::INFO, "greeter service call succeeded"),
+                        Err(error) => host.log(log_level::WARN, &error.to_string()),
+                    }
+                }
+            }
+            // HostService releases the host-owned service here.
+        }
+        Err(error) => host.log(log_level::WARN, &error.to_string()),
+    }
+}
+
+unsafe extern "C" fn echo_api(
+    message: RcplStr,
+    output: *mut u8,
+    output_capacity: usize,
+    written: *mut usize,
+    error: *mut RcplError,
+) -> RcplStatus {
+    if error.is_null() {
+        return status::INVALID_ARGUMENT;
+    }
+    // SAFETY: checked above.
+    let error = unsafe { &mut *error };
+    guard(error, |error| {
+        if written.is_null() {
+            error.set(status::INVALID_ARGUMENT, "written pointer is null");
+            return status::INVALID_ARGUMENT;
+        }
+        // SAFETY: checked above.
+        unsafe { *written = 0 };
+        // SAFETY: the host supplies a valid string for the call duration.
+        let message = match unsafe { message.as_str() } {
+            Ok(message) => message,
+            Err(string_error) => {
+                error.set(status::INVALID_ARGUMENT, &string_error.to_string());
+                return status::INVALID_ARGUMENT;
+            }
+        };
+        if message.len() > output_capacity {
+            error.set(status::INVALID_ARGUMENT, "host output buffer is too small");
+            return status::INVALID_ARGUMENT;
+        }
+        if !message.is_empty() && output.is_null() {
+            error.set(status::INVALID_ARGUMENT, "host output pointer is null");
+            return status::INVALID_ARGUMENT;
+        }
+        if !message.is_empty() {
+            // SAFETY: the host guarantees `output_capacity` writable bytes and
+            // the source is a valid message slice.
+            unsafe {
+                std::ptr::copy_nonoverlapping(message.as_ptr(), output, message.len());
+                *written = message.len();
+            }
+        }
+        status::OK
+    })
+}
+
+static PLUGIN_API: PluginApiV1 = PluginApiV1::new(echo_api);
+
+/// Exported typed plugin API used by the example host through
+/// `PluginManager::resolve_symbol`.
+///
+/// # Safety
+///
+/// The returned table is static and valid while the library is loaded.
+#[no_mangle]
+pub unsafe extern "C" fn rcpl_example_plugin_api_v1() -> *const PluginApiV1 {
+    &PLUGIN_API
 }
 
 unsafe fn state<'a>(handle: PluginHandlePtr) -> Option<&'a mut EchoPlugin> {
@@ -83,6 +174,7 @@ unsafe extern "C" fn start(handle: PluginHandlePtr, error: *mut RcplError) -> Rc
         plugin
             .host
             .log(log_level::INFO, "example echo plugin: start");
+        use_greeter_service(&plugin.host);
         plugin
             .host
             .emit_event("example.echo.started", "hello from the example plugin");

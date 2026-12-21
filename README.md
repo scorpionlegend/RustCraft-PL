@@ -25,7 +25,9 @@ code. Any Rust application can embed it.
   stop, unload, state tracking, and lifecycle events.
 - Dependency validation, semantic-version checks, optional dependencies,
   deterministic ordering, and cycle detection.
+- Batch activation with optional best-effort rollback and safe failure recovery.
 - Host-defined plugin APIs through guarded native symbol resolution.
+- Host-defined opaque services with explicit acquire/release ownership.
 - Host-configurable metadata requirements, plugin policy, services, and
   discovery locations.
 - Defensive unload behavior: a plugin whose shutdown fails is never unloaded
@@ -44,8 +46,9 @@ code. Any Rust application can embed it.
 | `rcpl-runtime` | Discovery, descriptor validation, lifecycle, manager, host bridge |
 | `rcpl-sdk` | Plugin-author conveniences: descriptor macro, panic guards, host wrapper |
 
-The examples live in `examples/example-host` and `examples/example-plugin`.
-Native test fixtures live in `tests/test-plugins/`.
+The examples live in `examples/example-host`, `examples/example-plugin`, and
+the shared host-defined contract crate `examples/example-api`. Native test
+fixtures live in `tests/test-plugins/`.
 
 ## Quick start
 
@@ -129,6 +132,7 @@ centralized in `rcpl-loader`.
 
 ## Documentation
 
+- [Tutorial: empty binary crate to host](docs/tutorial.md)
 - [Architecture](docs/architecture.md)
 - [Plugin ABI](docs/plugin-abi.md)
 - [Host integration](docs/integration.md)

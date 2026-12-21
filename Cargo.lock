@@ -11,9 +11,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "example-api"
+version = "0.1.0"
+dependencies = [
+ "rcpl-abi",
+]
+
+[[package]]
 name = "example-host"
 version = "0.1.0"
 dependencies = [
+ "example-api",
+ "rcpl-abi",
  "rcpl-runtime",
 ]
 
@@ -21,12 +30,21 @@ dependencies = [
 name = "example-plugin"
 version = "0.1.0"
 dependencies = [
+ "example-api",
  "rcpl-abi",
  "rcpl-sdk",
 ]
 
 [[package]]
 name = "failing-init-plugin"
+version = "0.1.0"
+dependencies = [
+ "rcpl-abi",
+ "rcpl-sdk",
+]
+
+[[package]]
+name = "failing-start-plugin"
 version = "0.1.0"
 dependencies = [
  "rcpl-abi",

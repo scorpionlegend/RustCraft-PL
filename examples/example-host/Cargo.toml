@@ -9,4 +9,6 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+example-api.workspace = true
+rcpl-abi.workspace = true
 rcpl-runtime.workspace = true

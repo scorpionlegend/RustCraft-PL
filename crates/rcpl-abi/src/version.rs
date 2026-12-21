@@ -45,6 +45,7 @@ impl fmt::Display for AbiVersion {
 
 /// Result of comparing a plugin ABI version with a host ABI version.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum AbiCompatibility {
     /// The plugin can run on the host.
     Compatible,

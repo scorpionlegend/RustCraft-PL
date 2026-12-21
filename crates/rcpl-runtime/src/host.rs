@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 /// Log level passed from a plugin to the host.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum LogLevel {
     /// Fine-grained tracing.
     Trace,
@@ -46,6 +47,7 @@ impl LogLevel {
 /// arbitrary plugin-emitted events, which arrive through
 /// [`HostServices::plugin_event`].
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum PluginEvent {
     /// A library was inspected and registered.
     Discovered {
@@ -104,6 +106,11 @@ pub enum PluginEvent {
         /// Plugin identifier.
         id: PluginId,
     },
+    /// A failed plugin record was recovered for another attempt.
+    Recovered {
+        /// Plugin identifier.
+        id: PluginId,
+    },
     /// An operation failed.
     Failed {
         /// Plugin identifier.
@@ -117,6 +124,7 @@ pub enum PluginEvent {
 
 /// Failure to acquire a host-defined service.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct HostServiceError {
     /// ABI status code.
     pub status: RcplStatus,
@@ -157,6 +165,26 @@ impl std::error::Error for HostServiceError {}
 /// thread-safe. String arguments are borrowed for the call, so copy anything
 /// retained. Panics are caught at the ABI bridge, but implementations should
 /// not rely on that and should not panic.
+///
+/// ```
+/// use rcpl_runtime::{HostServices, LogLevel, PluginEvent};
+/// use std::sync::Arc;
+///
+/// struct MyHost;
+///
+/// impl HostServices for MyHost {
+///     fn log(&self, level: LogLevel, message: &str) {
+///         eprintln!("[{level:?}] {message}");
+///     }
+///
+///     fn event(&self, event: &PluginEvent) {
+///         println!("{event:?}");
+///     }
+/// }
+///
+/// let host: Arc<dyn HostServices> = Arc::new(MyHost);
+/// host.log(LogLevel::Info, "host is ready");
+/// ```
 pub trait HostServices: Send + Sync + 'static {
     /// Receives plugin log messages.
     fn log(&self, level: LogLevel, message: &str) {
@@ -378,6 +406,37 @@ mod tests {
         );
         assert_eq!(services.logs.lock().unwrap().as_slice(), ["hello"]);
         assert_eq!(services.events.lock().unwrap().as_slice(), ["demo:payload"]);
+    }
+
+    #[test]
+    fn host_services_trait_object_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Arc<dyn HostServices>>();
+    }
+
+    #[test]
+    fn host_callbacks_are_safe_from_multiple_threads() {
+        let services = Arc::new(TestServices::default());
+        let runtime = HostRuntime::new(services.clone());
+        let api = runtime.host_api();
+        let context = api.host_context as usize;
+        let log = api.log.unwrap();
+        let mut threads = Vec::new();
+        for _ in 0..4 {
+            threads.push(std::thread::spawn(move || {
+                for _ in 0..100 {
+                    log(
+                        context as *mut c_void,
+                        log_level::INFO,
+                        RcplStr::from_static("threaded"),
+                    );
+                }
+            }));
+        }
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert_eq!(services.logs.lock().unwrap().len(), 400);
     }
 
     #[test]

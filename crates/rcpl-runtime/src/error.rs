@@ -4,10 +4,54 @@ use rcpl_dependencies::DependencyError;
 use rcpl_loader::LoadError;
 use rcpl_metadata::{MetadataError, PluginId};
 use std::fmt;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 
+/// Manager operation that can be invalid for a plugin's current state.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
+pub enum PluginAction {
+    /// Load a plugin instance.
+    Load,
+    /// Activate a plugin instance.
+    Start,
+    /// Deactivate a plugin instance.
+    Stop,
+    /// Destroy an instance and unload its library.
+    Unload,
+    /// Disable a plugin.
+    Disable,
+    /// Enable a plugin.
+    Enable,
+    /// Resolve a host-defined symbol from a plugin.
+    ResolveSymbol,
+    /// Recover a plugin after a recorded failure.
+    Recover,
+}
+
+impl fmt::Display for PluginAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Load => "load",
+            Self::Start => "start",
+            Self::Stop => "stop",
+            Self::Unload => "unload",
+            Self::Disable => "disable",
+            Self::Enable => "enable",
+            Self::ResolveSymbol => "resolve a symbol from",
+            Self::Recover => "recover",
+        })
+    }
+}
+
 /// Error returned by RCPL runtime operations.
+///
+/// Variants are structured for matching. Match on variants and their typed
+/// fields; [`Display`](std::fmt::Display) text is diagnostic and may change.
+/// Adding variants is a semver consideration; the enum is non-exhaustive so
+/// newer minor versions can add them without breaking downstream matches.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// The native library could not be opened or a symbol was missing.
     Loader(LoadError),
@@ -90,7 +134,7 @@ pub enum Error {
         /// Plugin identifier.
         id: PluginId,
         /// Requested action.
-        action: &'static str,
+        action: PluginAction,
         /// Current state.
         state: PluginState,
     },
@@ -126,6 +170,8 @@ pub enum Error {
     Io {
         /// Affected path.
         path: PathBuf,
+        /// Structured operating-system category.
+        kind: ErrorKind,
         /// Operating-system detail.
         message: String,
     },
@@ -231,9 +277,15 @@ impl fmt::Display for Error {
             Self::InvalidSymbolName { name } => {
                 write!(f, "symbol name {name:?} contains an embedded NUL")
             }
-            Self::Io { path, message } => {
-                write!(f, "filesystem error at '{}': {message}", path.display())
-            }
+            Self::Io {
+                path,
+                kind,
+                message,
+            } => write!(
+                f,
+                "filesystem error at '{}' ({kind:?}): {message}",
+                path.display()
+            ),
         }
     }
 }

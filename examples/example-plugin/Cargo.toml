@@ -12,5 +12,6 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+example-api.workspace = true
 rcpl-abi.workspace = true
 rcpl-sdk.workspace = true

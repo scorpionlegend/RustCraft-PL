@@ -46,11 +46,12 @@ mod manager;
 mod policy;
 mod state;
 
-pub use error::Error;
+pub use error::{Error, PluginAction};
 pub use host::{HostServiceError, HostServices, LogLevel, NoopHostServices, PluginEvent};
 pub use manager::{
-    ActivationReport, DiscoveryFailure, DiscoveryReport, ManagerConfig, PluginFailure,
-    PluginManager, PluginManagerBuilder, PluginRecord, ResolvedSymbol, ShutdownReport,
+    ActivationOptions, ActivationReport, DiscoveryFailure, DiscoveryReport, ManagerConfig,
+    PluginFailure, PluginManager, PluginManagerBuilder, PluginRecord, RecoveryOutcome,
+    ResolvedSymbol, ShutdownReport,
 };
 pub use policy::{AllowAllPolicy, PluginCandidate, PluginPolicy, PolicyError};
 pub use state::{FailureStage, PluginState};
@@ -62,5 +63,6 @@ pub use rcpl_dependencies::{
     DependencyError, OptionalDependencyNote, Resolution, ResolutionOptions,
 };
 pub use rcpl_metadata::{
-    DependencySpec, MetadataError, MetadataRequirements, PluginId, PluginMetadata,
+    parse_version, parse_version_requirement, DependencySpec, MetadataError, MetadataRequirements,
+    PluginId, PluginMetadata,
 };

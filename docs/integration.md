@@ -3,6 +3,8 @@
 RCPL is designed to be embedded. A host supplies its own plugin policy,
 services, metadata requirements, discovery paths, and user experience.
 
+For a minimal step-by-step host, start with [the tutorial](tutorial.md).
+
 ## 1. Add the dependency
 
 ```toml
@@ -106,6 +108,16 @@ Then add `.policy(Arc::new(AllowListedCapabilities))`.
 The policy runs before a library is loaded for use. It receives owned metadata,
 the canonical path, and the ABI version.
 
+`examples/example-host/src/policies.rs` contains runnable examples for:
+
+- capability allowlists,
+- path allowlists,
+- publisher/author allowlists,
+- and a composite policy.
+
+Policies are host policy. RCPL only provides the hook and passes structured
+metadata.
+
 ## 5. Discover or register plugins
 
 Scan configured directories:
@@ -161,6 +173,23 @@ for failure in report.failures {
 `activate` does not roll back plugins that were already activated if a later
 one fails. Inspect manager state or call `shutdown_all` to recover.
 
+Batch activation can opt into rollback:
+
+```rust
+use rcpl_runtime::ActivationOptions;
+
+let report = manager.activate_all_with(ActivationOptions {
+    rollback_on_failure: true,
+})?;
+println!("rolled back: {:?}", report.rolled_back);
+for failure in report.rollback_failures {
+    eprintln!("rollback failed for {}: {}", failure.id, failure.error);
+}
+```
+
+Rollback is best effort. It unloads plugins activated by this batch in reverse
+order, cannot undo plugin side effects, and stops if an unload fails.
+
 ## 7. Inspect state and metadata
 
 ```rust
@@ -186,7 +215,23 @@ manager.enable(&id)?;
 A plugin with a live instance must be unloaded before it can be disabled. This
 prevents a disabled-but-running state.
 
-## 9. Shut down
+## 9. Recover from failures
+
+`recover` resets a failed record when no instance is loaded, or safely unloads
+an instance after a failed start:
+
+```rust
+match manager.recover(&id)? {
+    rcpl_runtime::RecoveryOutcome::RecordReset => println!("ready to retry"),
+    rcpl_runtime::RecoveryOutcome::InstanceUnloaded => println!("instance cleaned up"),
+}
+```
+
+Recovery refuses after a failed stop or unload. In that case plugin code may
+still be executing, and RCPL preserves unload safety instead of forcing the
+library out.
+
+## 10. Shut down
 
 ```rust
 let report = manager.shutdown_all();
@@ -216,6 +261,11 @@ All host operations return `rcpl_runtime::Error`, which distinguishes:
 
 Discovery and batch activation return reports instead of throwing away all
 context at the first failure.
+
+Match on structured variants and fields, not `Display` text. Public error enums
+are non-exhaustive so new variants can be added in later minor releases; always
+include a wildcard arm. Useful fields include `FailureStage`, `PluginAction`,
+ABI status codes, plugin ids, paths, required versions, and found versions.
 
 ## Defining your own plugin API
 
@@ -262,6 +312,13 @@ expose, for example, a document API to plugins should:
 
 A plugin receives an opaque `*mut c_void`. Only plugins that know the host's
 service contract should cast it.
+
+`examples/example-api` defines a versioned greeter service shared by the example
+host and plugin. `examples/example-host` supplies the service through
+`acquire_service`/`release_service`; `examples/example-plugin` acquires it during
+`start`, validates its version and size, calls it, and releases it. The example
+plugin also exports a typed API table that the host resolves with
+`resolve_symbol`.
 
 ## Logging and events
 

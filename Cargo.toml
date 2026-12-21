@@ -11,6 +11,7 @@ authors = ["RustCraft PL contributors"]
 description = "A reusable native plugin-loading framework for Rust applications"
 
 [workspace.dependencies]
+example-api = { path = "examples/example-api", version = "0.1.0" }
 rcpl-abi = { path = "crates/rcpl-abi", version = "0.1.0" }
 rcpl-loader = { path = "crates/rcpl-loader", version = "0.1.0" }
 rcpl-metadata = { path = "crates/rcpl-metadata", version = "0.1.0" }

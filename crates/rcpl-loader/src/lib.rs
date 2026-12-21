@@ -8,6 +8,15 @@
 //!
 //! It intentionally exposes only a small safe wrapper plus one unsafe symbol
 //! lookup. Interpreting a resolved symbol is the ABI layer's responsibility.
+//!
+//! ```
+//! use rcpl_loader::{is_library_file, library_file_name};
+//! use std::path::Path;
+//!
+//! let name = library_file_name("example_plugin");
+//! assert!(is_library_file(Path::new(&name)));
+//! assert!(!is_library_file(Path::new("plugin.txt")));
+//! ```
 
 #![warn(missing_docs)]
 #![forbid(unsafe_op_in_unsafe_fn)]
@@ -84,6 +93,7 @@ impl fmt::Debug for DynamicLibrary {
 
 /// Category of a [`LoadError`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum LoadErrorKind {
     /// The library could not be opened.
     Open,

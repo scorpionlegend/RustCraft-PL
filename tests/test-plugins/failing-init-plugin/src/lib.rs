@@ -53,7 +53,9 @@ rcpl_sdk::declare_plugin! {
     license: "MIT",
     homepage: "",
     capabilities: ["test.failing-init"],
-    dependencies: [],
+    dependencies: [
+        { id: "com.example.healthy", requirement: "^0.1", optional: false },
+    ],
     create: create,
     start: start,
     stop: stop,

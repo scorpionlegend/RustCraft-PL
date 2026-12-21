@@ -91,6 +91,8 @@ Unloading a library while any of its code or data is still in use causes undefin
 
 A plugin that returns success from stop while leaving a worker running violates the ABI. RCPL cannot detect that. Plugins must join their work.
 
+Batch activation rollback is a resource-management aid, not a transaction. It can unload plugins activated by the batch, but it cannot undo files written, messages sent, or other plugin side effects. Recovery after a failed stop or unload is refused for the same unload-safety reason.
+
 ## Panics and aborts
 
 Rust panics must not unwind through `extern "C"`. The SDK supplies guards for plugin entry points, and the runtime catches host callback panics. A plugin built with `panic = "abort"` still aborts the process on panic. A plugin can also call `std::process::abort` directly.

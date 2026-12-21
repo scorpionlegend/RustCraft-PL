@@ -2,8 +2,8 @@
 //! through the runtime.
 
 use rcpl_runtime::{
-    Error, FailureStage, HostServices, LogLevel, PluginCandidate, PluginEvent, PluginId,
-    PluginManager, PluginPolicy, PluginState, PolicyError,
+    ActivationOptions, Error, FailureStage, HostServices, LogLevel, PluginAction, PluginCandidate,
+    PluginEvent, PluginId, PluginManager, PluginPolicy, PluginState, PolicyError, RecoveryOutcome,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -54,6 +54,7 @@ struct Fixtures {
     healthy: PathBuf,
     dependent: PathBuf,
     failing_init: PathBuf,
+    failing_start: PathBuf,
     failing_stop: PathBuf,
     incompatible_abi: PathBuf,
     no_descriptor: PathBuf,
@@ -86,6 +87,8 @@ fn fixtures() -> &'static Fixtures {
                 "-p",
                 "failing-init-plugin",
                 "-p",
+                "failing-start-plugin",
+                "-p",
                 "failing-stop-plugin",
                 "-p",
                 "incompatible-abi-plugin",
@@ -109,6 +112,7 @@ fn fixtures() -> &'static Fixtures {
         let healthy = library("healthy_plugin");
         let dependent = library("dependent_plugin");
         let failing_init = library("failing_init_plugin");
+        let failing_start = library("failing_start_plugin");
         let failing_stop = library("failing_stop_plugin");
         let incompatible_abi = library("incompatible_abi_plugin");
         let no_descriptor = library("no_descriptor_plugin");
@@ -117,6 +121,7 @@ fn fixtures() -> &'static Fixtures {
             healthy,
             dependent,
             failing_init,
+            failing_start,
             failing_stop,
             incompatible_abi,
             no_descriptor,
@@ -282,8 +287,11 @@ fn activate_all_reports_one_failure_and_keeps_going() {
     let (mut manager, host) = manager_with_host();
     let discovery = manager.discover();
     assert!(discovery.failures.len() <= 2, "{discovery:?}");
-    // The stop-failure fixture is exercised separately; keep this batch test
-    // focused on one initialization failure.
+    // The start/stop failure fixtures are exercised separately; keep this
+    // batch test focused on one initialization failure.
+    manager
+        .disable(&id("com.example.failing-start"))
+        .expect("disable start-failure fixture");
     manager
         .disable(&id("com.example.failing-stop"))
         .expect("disable stop-failure fixture");
@@ -322,6 +330,71 @@ fn activate_all_reports_one_failure_and_keeps_going() {
         shutdown.unloaded,
         [id("com.example.dependent"), id("com.example.healthy")]
     );
+}
+
+#[test]
+fn batch_activation_can_roll_back_new_activations() {
+    let (mut manager, _host) = manager_with_host();
+    manager.discover();
+    manager.disable(&id("com.example.failing-start")).unwrap();
+    manager.disable(&id("com.example.failing-stop")).unwrap();
+
+    let report = manager
+        .activate_all_with(ActivationOptions {
+            rollback_on_failure: true,
+        })
+        .unwrap();
+    assert_eq!(report.failures.len(), 1, "{report:?}");
+    assert_eq!(report.failures[0].id, id("com.example.failing-init"));
+    assert_eq!(
+        report.activated,
+        [id("com.example.healthy"), id("com.example.dependent")]
+    );
+    assert_eq!(
+        report.rolled_back,
+        [id("com.example.dependent"), id("com.example.healthy")]
+    );
+    assert!(report.rollback_failures.is_empty(), "{report:?}");
+    assert!(report.rollback_succeeded());
+    assert!(!manager.is_loaded(&id("com.example.healthy")));
+    assert!(!manager.is_loaded(&id("com.example.dependent")));
+}
+
+#[test]
+fn failed_initialization_record_can_be_recovered() {
+    let (mut manager, _host) = manager_with_host();
+    let plugin = manager.register_library(&fixtures().failing_init).unwrap();
+    manager.load(&plugin).unwrap_err();
+    assert!(!manager.is_loaded(&plugin));
+    assert!(matches!(
+        manager.state(&plugin),
+        Some(PluginState::Failed { .. })
+    ));
+
+    let outcome = manager.recover(&plugin).unwrap();
+    assert_eq!(outcome, RecoveryOutcome::RecordReset);
+    assert_eq!(manager.state(&plugin), Some(&PluginState::Unloaded));
+}
+
+#[test]
+fn failed_start_instance_can_be_recovered_safely() {
+    let (mut manager, _host) = manager_with_host();
+    let plugin = manager.register_library(&fixtures().failing_start).unwrap();
+    manager.load(&plugin).unwrap();
+    manager.start(&plugin).unwrap_err();
+    assert!(manager.is_loaded(&plugin));
+    assert!(matches!(
+        manager.state(&plugin),
+        Some(PluginState::Failed {
+            stage: FailureStage::Start,
+            ..
+        })
+    ));
+
+    let outcome = manager.recover(&plugin).unwrap();
+    assert_eq!(outcome, RecoveryOutcome::InstanceUnloaded);
+    assert!(!manager.is_loaded(&plugin));
+    assert_eq!(manager.state(&plugin), Some(&PluginState::Unloaded));
 }
 
 #[test]
@@ -369,6 +442,16 @@ fn failed_stop_prevents_unload() {
             ..
         })
     ));
+
+    let error = manager.recover(&plugin).unwrap_err();
+    assert!(matches!(
+        error,
+        Error::InvalidState {
+            action: PluginAction::Recover,
+            ..
+        }
+    ));
+    assert!(manager.is_loaded(&plugin));
 
     let error = manager.unload(&plugin).unwrap_err();
     assert!(matches!(

@@ -23,6 +23,14 @@ use rcpl_abi::{
 ///
 /// Call this from inside an exported `extern "C"` function. The panic is caught
 /// while still inside the plugin, so it never unwinds through the ABI boundary.
+///
+/// ```
+/// use rcpl_abi::{status, RcplError};
+///
+/// let mut error = RcplError::new(status::OK);
+/// let result = rcpl_sdk::guard(&mut error, |_error| status::OK);
+/// assert_eq!(result, status::OK);
+/// ```
 pub fn guard<F>(error: &mut RcplError, body: F) -> RcplStatus
 where
     F: FnOnce(&mut RcplError) -> RcplStatus,
@@ -174,6 +182,7 @@ macro_rules! declare_plugin {
 
 /// Error validating the host API table passed to a plugin.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum HostApiError {
     /// The host supplied a null pointer.
     Null,
@@ -385,11 +394,22 @@ impl Drop for HostService {
 
 /// Failure to acquire a host service.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct ServiceError {
     /// ABI status code.
     pub status: RcplStatus,
     /// Human-readable detail.
     pub message: String,
+}
+
+impl ServiceError {
+    /// Creates a service error.
+    pub fn new(status: RcplStatus, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+        }
+    }
 }
 
 impl fmt::Display for ServiceError {
@@ -460,6 +480,14 @@ mod tests {
             assert_eq!(descriptor.authors.as_slice().unwrap().len(), 2);
             assert!(descriptor.dependencies.as_slice().unwrap()[1].is_optional());
         }
+    }
+
+    #[test]
+    fn panic_guard_returns_panic_status_and_message() {
+        let mut error = RcplError::new(status::OK);
+        let result = guard(&mut error, |_error| panic!("intentional test panic"));
+        assert_eq!(result, status::PANIC);
+        assert!(error.message().contains("intentional test panic"));
     }
 
     #[test]
