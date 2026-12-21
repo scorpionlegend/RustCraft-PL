@@ -1,0 +1,14 @@
+[package]
+name = "rcpl-abi"
+description = "Stable C ABI shared by RCPL hosts and native plugins"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+
+[lib]
+# The ABI crate is intentionally usable by both standard and freestanding
+# hosts/plugins.

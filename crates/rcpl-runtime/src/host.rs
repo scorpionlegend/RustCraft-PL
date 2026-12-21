@@ -1,0 +1,402 @@
+use crate::state::FailureStage;
+use rcpl_abi::{
+    log_level, status, HostApi, HostEventFn, HostLogFn, RcplError, RcplStatus, RcplStr, ABI_VERSION,
+};
+use rcpl_metadata::PluginId;
+use std::ffi::c_void;
+use std::fmt;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Log level passed from a plugin to the host.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LogLevel {
+    /// Fine-grained tracing.
+    Trace,
+    /// Developer diagnostics.
+    Debug,
+    /// Normal information.
+    Info,
+    /// Recoverable problem.
+    Warn,
+    /// Serious failure.
+    Error,
+    /// A level added by a newer ABI revision.
+    Unknown(u32),
+}
+
+impl LogLevel {
+    /// Converts a raw ABI level.
+    pub const fn from_raw(raw: u32) -> Self {
+        match raw {
+            log_level::TRACE => Self::Trace,
+            log_level::DEBUG => Self::Debug,
+            log_level::INFO => Self::Info,
+            log_level::WARN => Self::Warn,
+            log_level::ERROR => Self::Error,
+            other => Self::Unknown(other),
+        }
+    }
+}
+
+/// Events emitted by the plugin manager.
+///
+/// Hosts receive these through [`HostServices::event`]. They are separate from
+/// arbitrary plugin-emitted events, which arrive through
+/// [`HostServices::plugin_event`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PluginEvent {
+    /// A library was inspected and registered.
+    Discovered {
+        /// Plugin identifier.
+        id: PluginId,
+        /// Native library path.
+        path: PathBuf,
+    },
+    /// A plugin was enabled.
+    Enabled {
+        /// Plugin identifier.
+        id: PluginId,
+    },
+    /// A plugin was disabled.
+    Disabled {
+        /// Plugin identifier.
+        id: PluginId,
+    },
+    /// Library loading began.
+    Loading {
+        /// Plugin identifier.
+        id: PluginId,
+    },
+    /// Initialization succeeded.
+    Loaded {
+        /// Plugin identifier.
+        id: PluginId,
+    },
+    /// Activation began.
+    Starting {
+        /// Plugin identifier.
+        id: PluginId,
+    },
+    /// The plugin is active.
+    Started {
+        /// Plugin identifier.
+        id: PluginId,
+    },
+    /// Deactivation began.
+    Stopping {
+        /// Plugin identifier.
+        id: PluginId,
+    },
+    /// The plugin stopped successfully.
+    Stopped {
+        /// Plugin identifier.
+        id: PluginId,
+    },
+    /// Unloading began.
+    Unloading {
+        /// Plugin identifier.
+        id: PluginId,
+    },
+    /// The plugin instance and library were released.
+    Unloaded {
+        /// Plugin identifier.
+        id: PluginId,
+    },
+    /// An operation failed.
+    Failed {
+        /// Plugin identifier.
+        id: PluginId,
+        /// Stage that failed.
+        stage: FailureStage,
+        /// Diagnostic message.
+        message: String,
+    },
+}
+
+/// Failure to acquire a host-defined service.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HostServiceError {
+    /// ABI status code.
+    pub status: RcplStatus,
+    /// Human-readable detail.
+    pub message: String,
+}
+
+impl HostServiceError {
+    /// Creates an error.
+    pub fn new(status: RcplStatus, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+        }
+    }
+
+    /// Creates a "not supported" error.
+    pub fn not_supported() -> Self {
+        Self::new(
+            status::NOT_SUPPORTED,
+            "host does not provide service lookup",
+        )
+    }
+}
+
+impl fmt::Display for HostServiceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "host service error ({}): {}", self.status, self.message)
+    }
+}
+
+impl std::error::Error for HostServiceError {}
+
+/// Host-side integration points used by RCPL.
+///
+/// Every method has a safe default, so a host can implement only what it
+/// needs. Callbacks may be invoked from plugin threads; implementations must be
+/// thread-safe. String arguments are borrowed for the call, so copy anything
+/// retained. Panics are caught at the ABI bridge, but implementations should
+/// not rely on that and should not panic.
+pub trait HostServices: Send + Sync + 'static {
+    /// Receives plugin log messages.
+    fn log(&self, level: LogLevel, message: &str) {
+        let _ = (level, message);
+    }
+
+    /// Receives plugin manager lifecycle events.
+    fn event(&self, event: &PluginEvent) {
+        let _ = event;
+    }
+
+    /// Receives application-defined events emitted by a plugin.
+    fn plugin_event(&self, event: &str, payload: &str) {
+        let _ = (event, payload);
+    }
+
+    /// Looks up a host-defined service by name.
+    ///
+    /// The returned pointer is opaque, remains owned by the host, and is passed
+    /// back to [`HostServices::release_service`].
+    fn acquire_service(&self, name: &str) -> Result<*mut c_void, HostServiceError> {
+        let _ = name;
+        Err(HostServiceError::not_supported())
+    }
+
+    /// Releases a service previously returned by `acquire_service`.
+    fn release_service(&self, service: *mut c_void) {
+        let _ = service;
+    }
+}
+
+/// Host services that ignore all events and provide no services.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoopHostServices;
+
+impl HostServices for NoopHostServices {}
+
+/// Internal bridge between the C ABI callbacks and host services.
+pub(crate) struct HostRuntime {
+    services: Arc<dyn HostServices>,
+}
+
+impl HostRuntime {
+    pub(crate) fn new(services: Arc<dyn HostServices>) -> Arc<Self> {
+        Arc::new(Self { services })
+    }
+
+    pub(crate) fn emit(&self, event: &PluginEvent) {
+        let _ = catch_unwind(AssertUnwindSafe(|| self.services.event(event)));
+    }
+
+    /// Builds the ABI table. The caller must keep this `Arc` alive for as long
+    /// as the table can be used by a plugin.
+    pub(crate) fn host_api(self: &Arc<Self>) -> HostApi {
+        HostApi::new(
+            ABI_VERSION,
+            Arc::as_ptr(self).cast_mut().cast::<c_void>(),
+            Some(host_log as HostLogFn),
+            Some(host_emit_event as HostEventFn),
+            Some(host_acquire_service),
+            Some(host_release_service),
+        )
+    }
+}
+
+unsafe fn write_error(error: *mut RcplError, code: RcplStatus, message: &str) {
+    if !error.is_null() {
+        // SAFETY: the caller supplied a writable error slot by ABI contract.
+        unsafe { *error = RcplError::new(code) };
+        // SAFETY: same as above.
+        unsafe { (&mut *error).set(code, message) };
+    }
+}
+
+extern "C" fn host_log(host: *mut c_void, level: u32, message: RcplStr) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if host.is_null() {
+            return;
+        }
+        // SAFETY: non-null host context is an Arc<HostRuntime> pointer supplied
+        // by host_api and kept alive while the plugin is loaded.
+        let runtime = unsafe { &*(host as *const HostRuntime) };
+        // SAFETY: the plugin must supply a valid string for the call duration.
+        let message = unsafe { message.as_str() }.unwrap_or("<invalid UTF-8 plugin log message>");
+        runtime.services.log(LogLevel::from_raw(level), message);
+    }));
+}
+
+extern "C" fn host_emit_event(host: *mut c_void, event: RcplStr, payload: RcplStr) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if host.is_null() {
+            return;
+        }
+        // SAFETY: see host_log.
+        let runtime = unsafe { &*(host as *const HostRuntime) };
+        // SAFETY: the plugin must supply valid strings for the call duration.
+        let event = unsafe { event.as_str() }.unwrap_or("<invalid event name>");
+        // SAFETY: same as above.
+        let payload = unsafe { payload.as_str() }.unwrap_or("<invalid event payload>");
+        runtime.services.plugin_event(event, payload);
+    }));
+}
+
+extern "C" fn host_acquire_service(
+    host: *mut c_void,
+    name: RcplStr,
+    out_service: *mut *mut c_void,
+    error: *mut RcplError,
+) -> RcplStatus {
+    catch_unwind(AssertUnwindSafe(|| {
+        if out_service.is_null() {
+            // SAFETY: null is allowed; write_error checks the error pointer.
+            unsafe { write_error(error, status::INVALID_ARGUMENT, "out_service is null") };
+            return status::INVALID_ARGUMENT;
+        }
+        // SAFETY: the host guarantees a writable out pointer.
+        unsafe { *out_service = std::ptr::null_mut() };
+        if host.is_null() {
+            // SAFETY: write_error checks null.
+            unsafe { write_error(error, status::INVALID_ARGUMENT, "host context is null") };
+            return status::INVALID_ARGUMENT;
+        }
+        // SAFETY: see host_log.
+        let runtime = unsafe { &*(host as *const HostRuntime) };
+        // SAFETY: the plugin must supply a valid string for the call duration.
+        let Ok(name) = (unsafe { name.as_str() }) else {
+            // SAFETY: write_error checks null.
+            unsafe { write_error(error, status::INVALID_ARGUMENT, "service name is invalid") };
+            return status::INVALID_ARGUMENT;
+        };
+        match runtime.services.acquire_service(name) {
+            Ok(service) if service.is_null() => {
+                // SAFETY: write_error checks null.
+                unsafe {
+                    write_error(
+                        error,
+                        status::INTERNAL,
+                        "host returned a null service pointer",
+                    )
+                };
+                status::INTERNAL
+            }
+            Ok(service) => {
+                // SAFETY: the host guarantees a writable out pointer.
+                unsafe { *out_service = service };
+                status::OK
+            }
+            Err(service_error) => {
+                let code = if service_error.status == status::OK {
+                    status::INTERNAL
+                } else {
+                    service_error.status
+                };
+                // SAFETY: write_error checks null.
+                unsafe { write_error(error, code, &service_error.message) };
+                code
+            }
+        }
+    }))
+    .unwrap_or_else(|_| {
+        // SAFETY: write_error checks null. A panic in host services is caught
+        // before it can unwind through the extern "C" boundary.
+        unsafe { write_error(error, status::PANIC, "host service callback panicked") };
+        status::PANIC
+    })
+}
+
+extern "C" fn host_release_service(host: *mut c_void, service: *mut c_void) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if host.is_null() {
+            return;
+        }
+        // SAFETY: see host_log.
+        let runtime = unsafe { &*(host as *const HostRuntime) };
+        runtime.services.release_service(service);
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct TestServices {
+        logs: Mutex<Vec<String>>,
+        events: Mutex<Vec<String>>,
+    }
+
+    impl HostServices for TestServices {
+        fn log(&self, _level: LogLevel, message: &str) {
+            self.logs.lock().unwrap().push(message.to_owned());
+        }
+
+        fn plugin_event(&self, event: &str, payload: &str) {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("{event}:{payload}"));
+        }
+    }
+
+    #[test]
+    fn abi_callbacks_reach_host_services() {
+        let services = Arc::new(TestServices::default());
+        let runtime = HostRuntime::new(services.clone());
+        let api = runtime.host_api();
+        let log = api.log.unwrap();
+        log(
+            api.host_context,
+            log_level::INFO,
+            RcplStr::from_static("hello"),
+        );
+        let emit = api.emit_event.unwrap();
+        emit(
+            api.host_context,
+            RcplStr::from_static("demo"),
+            RcplStr::from_static("payload"),
+        );
+        assert_eq!(services.logs.lock().unwrap().as_slice(), ["hello"]);
+        assert_eq!(services.events.lock().unwrap().as_slice(), ["demo:payload"]);
+    }
+
+    #[test]
+    fn panicking_host_callback_is_contained() {
+        struct PanicServices;
+        impl HostServices for PanicServices {
+            fn log(&self, _level: LogLevel, _message: &str) {
+                panic!("host logger panic");
+            }
+        }
+        let runtime = HostRuntime::new(Arc::new(PanicServices));
+        let api = runtime.host_api();
+        let log = api.log.unwrap();
+        // If the bridge failed to catch the panic, this test process would
+        // abort rather than fail.
+        log(
+            api.host_context,
+            log_level::INFO,
+            RcplStr::from_static("hello"),
+        );
+    }
+}

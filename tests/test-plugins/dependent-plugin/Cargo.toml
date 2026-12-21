@@ -1,0 +1,16 @@
+[package]
+name = "dependent-plugin"
+description = "RCPL integration-test plugin that depends on healthy-plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rcpl-abi.workspace = true
+rcpl-sdk.workspace = true

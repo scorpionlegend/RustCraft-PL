@@ -1,0 +1,299 @@
+# Integrating RCPL into a host application
+
+RCPL is designed to be embedded. A host supplies its own plugin policy,
+services, metadata requirements, discovery paths, and user experience.
+
+## 1. Add the dependency
+
+```toml
+[dependencies]
+rcpl-runtime = { path = "../RustCraft PL/crates/rcpl-runtime" }
+```
+
+If the host only needs ABI types or metadata, depend on `rcpl-abi` or
+`rcpl-metadata` directly.
+
+## 2. Implement host services
+
+`HostServices` is the bridge from plugins back into the application. Every
+method has a default, so implement only what the host supports.
+
+```rust
+use rcpl_runtime::{HostServices, LogLevel, PluginEvent};
+use std::ffi::c_void;
+
+struct MyHost;
+
+impl HostServices for MyHost {
+    fn log(&self, level: LogLevel, message: &str) {
+        eprintln!("[plugin {level:?}] {message}");
+    }
+
+    fn event(&self, event: &PluginEvent) {
+        // Manager lifecycle: discovered, loaded, started, stopped, failed...
+        println!("[plugin manager] {event:?}");
+    }
+
+    fn plugin_event(&self, event: &str, payload: &str) {
+        println!("[plugin event] {event}: {payload}");
+    }
+
+    fn acquire_service(&self, name: &str) -> Result<*mut c_void, rcpl_runtime::HostServiceError> {
+        // Return opaque pointers to your own service objects. You define the
+        // contract and must keep the pointer valid until release_service.
+        Err(rcpl_runtime::HostServiceError::not_supported())
+    }
+
+    fn release_service(&self, service: *mut c_void) {
+        // Reclaim the allocation if you handed one out.
+        let _ = service;
+    }
+}
+```
+
+Host services are called from plugin threads while a plugin is active, so
+implementations must be thread-safe.
+
+## 3. Configure the manager
+
+```rust
+use rcpl_runtime::{
+    ManagerConfig, MetadataRequirements, PluginManager, ResolutionOptions,
+};
+use std::sync::Arc;
+
+let requirements = MetadataRequirements {
+    require_description: true,
+    require_license: true,
+    require_authors: true,
+    ..MetadataRequirements::default()
+};
+
+let mut manager = PluginManager::builder()
+    .search_path("plugins")
+    .search_path("shared-plugins")
+    .recursive_discovery(true)
+    .metadata_requirements(requirements)
+    .resolution_options(ResolutionOptions::default())
+    .host_services(Arc::new(MyHost))
+    .build();
+```
+
+`ManagerConfig` can also be constructed directly and passed to
+`PluginManager::new`.
+
+## 4. Apply an application policy
+
+RCPL does not define permissions or capabilities. The host does.
+
+```rust
+use rcpl_runtime::{PluginCandidate, PluginPolicy, PolicyError};
+
+struct AllowListedCapabilities;
+
+impl PluginPolicy for AllowListedCapabilities {
+    fn check(&self, candidate: PluginCandidate<'_>) -> Result<(), PolicyError> {
+        if candidate.metadata.has_capability("myapp.network") {
+            // Check user consent, signatures, settings, etc. here.
+        }
+        Ok(())
+    }
+}
+```
+
+Then add `.policy(Arc::new(AllowListedCapabilities))`.
+
+The policy runs before a library is loaded for use. It receives owned metadata,
+the canonical path, and the ABI version.
+
+## 5. Discover or register plugins
+
+Scan configured directories:
+
+```rust
+let report = manager.discover();
+for id in &report.discovered {
+    println!("found {id}");
+}
+for failure in &report.failures {
+    eprintln!("rejected {}: {}", failure.path.display(), failure.error);
+}
+```
+
+Or register an exact library:
+
+```rust
+let id = manager.register_library("plugins/my_plugin.dll")?;
+```
+
+Discovery does not enable any special trust: every candidate is inspected and
+validated, and must still pass policy before an instance is created. Inspection
+itself executes the native descriptor getter, so only scan directories whose
+code you are willing to map into the process.
+
+## 6. Control the lifecycle
+
+Low-level, explicit control:
+
+```rust
+manager.load(&id)?;   // create/init the instance
+manager.start(&id)?;  // activate; required dependencies must be active
+manager.stop(&id)?;   // deactivate, keep the library loaded
+manager.unload(&id)?; // stop if needed, destroy, unload
+```
+
+Direct stop or unload is refused while a loaded dependent still declares a
+dependency on the plugin. Use `shutdown_all` for dependency-ordered teardown.
+
+Dependency-aware activation:
+
+```rust
+// Load and start this plugin and its transitive dependencies in order.
+let activated = manager.activate(&id)?;
+
+// Activate every enabled plugin and collect per-plugin failures.
+let report = manager.activate_all()?;
+for failure in report.failures {
+    eprintln!("{} failed: {}", failure.id, failure.error);
+}
+```
+
+`activate` does not roll back plugins that were already activated if a later
+one fails. Inspect manager state or call `shutdown_all` to recover.
+
+## 7. Inspect state and metadata
+
+```rust
+if let Some(record) = manager.plugin(&id) {
+    println!("{} {} at {}", record.metadata().name, record.metadata().version, record.path().display());
+    println!("state: {}", record.state());
+    println!("enabled: {}", record.is_enabled());
+}
+println!("loaded: {}", manager.is_loaded(&id));
+println!("active: {}", manager.is_active(&id));
+```
+
+Plugin identifiers are deterministic `BTreeMap` keys, so iteration order is
+stable.
+
+## 8. Enable and disable
+
+```rust
+manager.disable(&id)?;
+manager.enable(&id)?;
+```
+
+A plugin with a live instance must be unloaded before it can be disabled. This
+prevents a disabled-but-running state.
+
+## 9. Shut down
+
+```rust
+let report = manager.shutdown_all();
+println!("unloaded {:?}", report.unloaded);
+if let Some(failure) = report.failure {
+    eprintln!("shutdown stopped at {}: {}", failure.id, failure.error);
+}
+```
+
+Dependents unload before dependencies. If a plugin's stop function fails, RCPL
+stops shutting down, leaves the library loaded, and reports the failure. Do not
+force-unload it. At process exit the manager intentionally leaks such plugins
+rather than risking execution of unmapped code.
+
+## Error handling
+
+All host operations return `rcpl_runtime::Error`, which distinguishes:
+
+- native loader failures,
+- ABI incompatibility,
+- malformed descriptors and metadata,
+- dependency failures,
+- host policy rejection,
+- duplicate or unknown plugins,
+- invalid lifecycle state,
+- plugin entry-point failures with ABI status and message.
+
+Discovery and batch activation return reports instead of throwing away all
+context at the first failure.
+
+## Defining your own plugin API
+
+RCPL's ABI intentionally contains only the lifecycle and generic host
+services. A host application defines its own plugin API as additional native
+exports and resolves them through the manager:
+
+```rust
+#[repr(C)]
+pub struct MyApiV1 {
+    pub abi_version: u32,
+    pub open_document: Option<unsafe extern "C" fn(*const std::ffi::c_char) -> i32>,
+}
+
+manager.load(&id)?;
+manager.start(&id)?;
+
+let symbol = manager.resolve_symbol(&id, "myapp_plugin_api_v1")?;
+// SAFETY: this host defines and versions the symbol's exact type. The
+// ResolvedSymbol guard keeps the plugin library loaded for this borrow.
+let api = unsafe { &*(symbol.as_ptr() as *const MyApiV1) };
+assert_eq!(api.abi_version, 1);
+
+drop(symbol); // release the manager borrow before stopping/unloading
+manager.unload(&id)?;
+```
+
+`resolve_symbol` returns a guard tied to `&mut PluginManager`. The borrow
+prevents lifecycle changes while the host uses the symbol. Interpreting the raw
+address is unsafe and entirely the host's contract: use `#[repr(C)]` types,
+version the API, document ownership, and never retain the pointer past the
+guard or the plugin's lifetime.
+
+## Host services
+
+RCPL deliberately provides only generic service plumbing. A host that wants to
+expose, for example, a document API to plugins should:
+
+1. Define its own `#[repr(C)]` service interface and version it.
+2. Return a pointer to it from `acquire_service`.
+3. Keep it valid until `release_service`.
+4. Document ownership and thread-safety.
+5. Enforce permissions in the host, not in RCPL.
+
+A plugin receives an opaque `*mut c_void`. Only plugins that know the host's
+service contract should cast it.
+
+## Logging and events
+
+- `HostServices::log` receives plugin logs.
+- `HostServices::event` receives manager lifecycle events.
+- `HostServices::plugin_event` receives arbitrary events emitted by plugins.
+
+The three channels are separate so a host can route them differently.
+
+## Threading
+
+Keep manager calls serialized. RCPL requires `&mut PluginManager` for lifecycle
+operations and does not introduce concurrent calls to one plugin instance. A
+plugin may call host callbacks from its own threads while active; host services
+must handle that.
+
+`PluginManager` is intentionally not required to be `Send`: some native plugins
+have thread affinity. Keep it on one owning thread unless your plugin contract
+explicitly permits migration.
+
+## Example
+
+`examples/example-host` is a complete binary host. `examples/example-plugin` is
+a complete native plugin. Run:
+
+```text
+cargo build -p example-plugin
+cargo run -p example-host
+```
+
+Or scan a directory containing the plugins you want to manage:
+
+```text
+cargo run -p example-host -- --dir path/to/plugins
+```

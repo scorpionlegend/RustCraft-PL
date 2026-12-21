@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "examples/*", "tests/test-plugins/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT"
+authors = ["RustCraft PL contributors"]
+description = "A reusable native plugin-loading framework for Rust applications"
+
+[workspace.dependencies]
+rcpl-abi = { path = "crates/rcpl-abi", version = "0.1.0" }
+rcpl-loader = { path = "crates/rcpl-loader", version = "0.1.0" }
+rcpl-metadata = { path = "crates/rcpl-metadata", version = "0.1.0" }
+rcpl-dependencies = { path = "crates/rcpl-dependencies", version = "0.1.0" }
+rcpl-runtime = { path = "crates/rcpl-runtime", version = "0.1.0" }
+rcpl-sdk = { path = "crates/rcpl-sdk", version = "0.1.0" }
+semver = "1.0"
+
+[profile.release]
+lto = "thin"

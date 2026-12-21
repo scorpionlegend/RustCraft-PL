@@ -1,0 +1,66 @@
+//! Host-side plugin runtime for RCPL.
+//!
+//! This crate combines native loading ([`rcpl_loader`]), ABI validation
+//! ([`rcpl_abi`]), owned metadata ([`rcpl_metadata`]), and dependency
+//! resolution ([`rcpl_dependencies`]) into a lifecycle manager.
+//!
+//! ```no_run
+//! use rcpl_runtime::{PluginId, PluginManager};
+//!
+//! let mut manager = PluginManager::builder()
+//!     .search_path("plugins")
+//!     .build();
+//! let report = manager.discover();
+//! for failure in &report.failures {
+//!     eprintln!("{}: {}", failure.path.display(), failure.error);
+//! }
+//! for id in &report.discovered {
+//!     manager.activate(id)?;
+//! }
+//! manager.shutdown_all();
+//! # Ok::<(), rcpl_runtime::Error>(())
+//! ```
+//!
+//! # Threading
+//!
+//! The manager serializes lifecycle calls with `&mut self`. A plugin instance
+//! is not assumed to be thread-safe, and the manager does not move plugin calls
+//! between threads on its own. Keep a manager on one owning thread unless the
+//! host has a plugin contract that explicitly permits migration; the manager is
+//! intentionally not required to be `Send`.
+//!
+//! # Security
+//!
+//! Native plugins run in the host process with the host's privileges. ABI
+//! validation catches incompatible or malformed descriptors, not malicious
+//! machine code. See the project's security documentation.
+
+#![warn(missing_docs)]
+#![forbid(unsafe_op_in_unsafe_fn)]
+
+mod descriptor;
+mod error;
+mod host;
+mod loaded;
+mod manager;
+mod policy;
+mod state;
+
+pub use error::Error;
+pub use host::{HostServiceError, HostServices, LogLevel, NoopHostServices, PluginEvent};
+pub use manager::{
+    ActivationReport, DiscoveryFailure, DiscoveryReport, ManagerConfig, PluginFailure,
+    PluginManager, PluginManagerBuilder, PluginRecord, ResolvedSymbol, ShutdownReport,
+};
+pub use policy::{AllowAllPolicy, PluginCandidate, PluginPolicy, PolicyError};
+pub use state::{FailureStage, PluginState};
+
+// Re-export types that appear in the public API so hosts do not need to add
+// every internal crate as a direct dependency.
+pub use rcpl_abi::{AbiVersion, ABI_VERSION};
+pub use rcpl_dependencies::{
+    DependencyError, OptionalDependencyNote, Resolution, ResolutionOptions,
+};
+pub use rcpl_metadata::{
+    DependencySpec, MetadataError, MetadataRequirements, PluginId, PluginMetadata,
+};

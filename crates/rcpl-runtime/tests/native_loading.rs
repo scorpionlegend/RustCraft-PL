@@ -1,0 +1,454 @@
+//! End-to-end tests that build real native plugin fixtures and load them
+//! through the runtime.
+
+use rcpl_runtime::{
+    Error, FailureStage, HostServices, LogLevel, PluginCandidate, PluginEvent, PluginId,
+    PluginManager, PluginPolicy, PluginState, PolicyError,
+};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex, OnceLock};
+
+#[derive(Default)]
+struct CapturingHost {
+    logs: Mutex<Vec<String>>,
+    events: Mutex<Vec<String>>,
+    plugin_events: Mutex<Vec<String>>,
+}
+
+impl HostServices for CapturingHost {
+    fn log(&self, level: LogLevel, message: &str) {
+        self.logs
+            .lock()
+            .unwrap()
+            .push(format!("{level:?}:{message}"));
+    }
+
+    fn event(&self, event: &PluginEvent) {
+        self.events.lock().unwrap().push(format!("{event:?}"));
+    }
+
+    fn plugin_event(&self, event: &str, payload: &str) {
+        self.plugin_events
+            .lock()
+            .unwrap()
+            .push(format!("{event}:{payload}"));
+    }
+}
+
+struct RejectAllPolicy;
+
+impl PluginPolicy for RejectAllPolicy {
+    fn check(&self, candidate: PluginCandidate<'_>) -> Result<(), PolicyError> {
+        Err(PolicyError::new(format!(
+            "rejecting {} at {}",
+            candidate.metadata.id,
+            candidate.path.display()
+        )))
+    }
+}
+
+struct Fixtures {
+    directory: PathBuf,
+    healthy: PathBuf,
+    dependent: PathBuf,
+    failing_init: PathBuf,
+    failing_stop: PathBuf,
+    incompatible_abi: PathBuf,
+    no_descriptor: PathBuf,
+}
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("workspace root")
+}
+
+fn fixtures() -> &'static Fixtures {
+    static FIXTURES: OnceLock<Fixtures> = OnceLock::new();
+    FIXTURES.get_or_init(|| {
+        let root = workspace_root();
+        let target = root.join("target").join("test-plugin-fixtures");
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let output = Command::new(cargo)
+            .current_dir(&root)
+            .arg("build")
+            .arg("--offline")
+            .arg("--target-dir")
+            .arg(&target)
+            .args([
+                "-p",
+                "healthy-plugin",
+                "-p",
+                "dependent-plugin",
+                "-p",
+                "failing-init-plugin",
+                "-p",
+                "failing-stop-plugin",
+                "-p",
+                "incompatible-abi-plugin",
+                "-p",
+                "no-descriptor-plugin",
+            ])
+            .output()
+            .expect("run cargo to build test plugins");
+        assert!(
+            output.status.success(),
+            "building test plugin fixtures failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let directory = target.join("debug");
+        let library = |name: &str| {
+            let path = directory.join(rcpl_loader::library_file_name(name));
+            assert!(path.is_file(), "missing fixture {}", path.display());
+            path
+        };
+        let healthy = library("healthy_plugin");
+        let dependent = library("dependent_plugin");
+        let failing_init = library("failing_init_plugin");
+        let failing_stop = library("failing_stop_plugin");
+        let incompatible_abi = library("incompatible_abi_plugin");
+        let no_descriptor = library("no_descriptor_plugin");
+        Fixtures {
+            directory,
+            healthy,
+            dependent,
+            failing_init,
+            failing_stop,
+            incompatible_abi,
+            no_descriptor,
+        }
+    })
+}
+
+fn manager_with_host() -> (PluginManager, Arc<CapturingHost>) {
+    let host = Arc::new(CapturingHost::default());
+    let manager = PluginManager::builder()
+        .search_path(fixtures().directory.clone())
+        .host_services(host.clone())
+        .build();
+    (manager, host)
+}
+
+fn id(value: &str) -> PluginId {
+    PluginId::new(value).unwrap()
+}
+
+fn temp_library_path(label: &str) -> PathBuf {
+    let directory =
+        std::env::temp_dir().join(format!("rcpl-native-test-{label}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    directory.join(rcpl_loader::library_file_name("invalid"))
+}
+
+#[test]
+fn healthy_plugin_runs_through_full_lifecycle() {
+    let (mut manager, host) = manager_with_host();
+    let plugin = manager.register_library(&fixtures().healthy).unwrap();
+    assert_eq!(plugin, id("com.example.healthy"));
+    assert_eq!(manager.state(&plugin), Some(&PluginState::Discovered));
+
+    manager.load(&plugin).unwrap();
+    assert_eq!(manager.state(&plugin), Some(&PluginState::Loaded));
+    manager.start(&plugin).unwrap();
+    assert_eq!(manager.state(&plugin), Some(&PluginState::Active));
+    assert!(manager.is_active(&plugin));
+
+    manager.stop(&plugin).unwrap();
+    assert_eq!(manager.state(&plugin), Some(&PluginState::Stopped));
+    manager.unload(&plugin).unwrap();
+    assert_eq!(manager.state(&plugin), Some(&PluginState::Unloaded));
+
+    let logs = host.logs.lock().unwrap().clone();
+    assert!(
+        logs.iter().any(|line| line.contains("healthy:create")),
+        "{logs:?}"
+    );
+    assert!(
+        logs.iter().any(|line| line.contains("healthy:start")),
+        "{logs:?}"
+    );
+    assert!(
+        logs.iter().any(|line| line.contains("healthy:stop")),
+        "{logs:?}"
+    );
+    assert!(
+        logs.iter().any(|line| line.contains("healthy:destroy")),
+        "{logs:?}"
+    );
+    assert_eq!(
+        host.plugin_events.lock().unwrap().as_slice(),
+        ["healthy.started:integration test payload"]
+    );
+}
+
+#[test]
+fn host_defined_plugin_api_symbol_can_be_resolved() {
+    let (mut manager, _host) = manager_with_host();
+    let plugin = manager.register_library(&fixtures().healthy).unwrap();
+    manager.load(&plugin).unwrap();
+    manager.start(&plugin).unwrap();
+
+    {
+        let symbol = manager.resolve_symbol(&plugin, "rcpl_test_add").unwrap();
+        assert_eq!(symbol.plugin_id(), &plugin);
+        assert_eq!(symbol.name(), "rcpl_test_add");
+        // SAFETY: the test plugin exports this exact C signature, and the
+        // symbol guard keeps the library loaded for the call.
+        let add: extern "C" fn(u32, u32) -> u32 = unsafe { std::mem::transmute(symbol.as_ptr()) };
+        assert_eq!(add(20, 22), 42);
+    }
+
+    let error = manager
+        .resolve_symbol(&plugin, "missing_symbol")
+        .unwrap_err();
+    assert!(matches!(error, Error::Loader(_)), "{error}");
+    let error = manager.resolve_symbol(&plugin, "bad\0name").unwrap_err();
+    assert!(matches!(error, Error::InvalidSymbolName { .. }), "{error}");
+
+    manager.unload(&plugin).unwrap();
+}
+
+#[test]
+fn discovery_classifies_valid_and_invalid_fixtures() {
+    let (mut manager, _host) = manager_with_host();
+    let report = manager.discover();
+    for expected in [
+        "com.example.healthy",
+        "com.example.dependent",
+        "com.example.failing-init",
+    ] {
+        assert!(
+            report.discovered.contains(&id(expected)),
+            "missing {expected}: {report:?}"
+        );
+    }
+    assert_eq!(report.failures.len(), 2, "{report:?}");
+    assert!(report
+        .failures
+        .iter()
+        .any(|failure| matches!(failure.error, Error::AbiIncompatible { .. })));
+    assert!(report
+        .failures
+        .iter()
+        .any(|failure| matches!(failure.error, Error::Loader(_))));
+}
+
+#[test]
+fn activate_resolves_dependencies_in_order() {
+    let (mut manager, _host) = manager_with_host();
+    manager.register_library(&fixtures().healthy).unwrap();
+    let dependent = manager.register_library(&fixtures().dependent).unwrap();
+
+    let activated = manager.activate(&dependent).unwrap();
+    assert_eq!(
+        activated,
+        [id("com.example.healthy"), id("com.example.dependent")]
+    );
+    assert!(manager.is_active(&dependent));
+
+    let error = manager.stop(&id("com.example.healthy")).unwrap_err();
+    assert!(matches!(error, Error::PluginInUse { .. }), "{error}");
+    let error = manager.unload(&id("com.example.healthy")).unwrap_err();
+    assert!(matches!(error, Error::PluginInUse { .. }), "{error}");
+    assert!(manager.is_active(&dependent));
+
+    let shutdown = manager.shutdown_all();
+    assert!(shutdown.failure.is_none(), "{:?}", shutdown.failure);
+    assert_eq!(
+        shutdown.unloaded,
+        [id("com.example.dependent"), id("com.example.healthy")]
+    );
+}
+
+#[test]
+fn disabled_dependency_blocks_activation() {
+    let (mut manager, _host) = manager_with_host();
+    let healthy = manager.register_library(&fixtures().healthy).unwrap();
+    let dependent = manager.register_library(&fixtures().dependent).unwrap();
+    manager.disable(&healthy).unwrap();
+
+    let error = manager.activate(&dependent).unwrap_err();
+    assert!(matches!(error, Error::Dependency(_)), "{error}");
+    assert_eq!(manager.state(&dependent), Some(&PluginState::Discovered));
+}
+
+#[test]
+fn activate_all_reports_one_failure_and_keeps_going() {
+    let (mut manager, host) = manager_with_host();
+    let discovery = manager.discover();
+    assert!(discovery.failures.len() <= 2, "{discovery:?}");
+    // The stop-failure fixture is exercised separately; keep this batch test
+    // focused on one initialization failure.
+    manager
+        .disable(&id("com.example.failing-stop"))
+        .expect("disable stop-failure fixture");
+
+    let activation = manager.activate_all().unwrap();
+    assert_eq!(
+        activation.activated,
+        [id("com.example.healthy"), id("com.example.dependent")]
+    );
+    assert_eq!(activation.failures.len(), 1, "{activation:?}");
+    assert_eq!(activation.failures[0].id, id("com.example.failing-init"));
+    assert!(manager.is_active(&id("com.example.healthy")));
+    assert!(manager.is_active(&id("com.example.dependent")));
+    assert!(matches!(
+        manager.state(&id("com.example.failing-init")),
+        Some(PluginState::Failed {
+            stage: FailureStage::Initialization,
+            ..
+        })
+    ));
+
+    let logs = host.logs.lock().unwrap().clone();
+    let healthy_start = logs
+        .iter()
+        .position(|line| line.contains("healthy:start"))
+        .expect("healthy start log");
+    let dependent_start = logs
+        .iter()
+        .position(|line| line.contains("dependent:start"))
+        .expect("dependent start log");
+    assert!(healthy_start < dependent_start, "{logs:?}");
+
+    let shutdown = manager.shutdown_all();
+    assert!(shutdown.failure.is_none(), "{:?}", shutdown.failure);
+    assert_eq!(
+        shutdown.unloaded,
+        [id("com.example.dependent"), id("com.example.healthy")]
+    );
+}
+
+#[test]
+fn initialization_failure_is_reported_without_loading() {
+    let (mut manager, _host) = manager_with_host();
+    let failing = manager.register_library(&fixtures().failing_init).unwrap();
+    let error = manager.load(&failing).unwrap_err();
+    assert!(matches!(
+        error,
+        Error::PluginCall {
+            stage: FailureStage::Initialization,
+            ..
+        }
+    ));
+    assert!(!manager.is_loaded(&failing));
+    assert!(matches!(
+        manager.state(&failing),
+        Some(PluginState::Failed {
+            stage: FailureStage::Initialization,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn failed_stop_prevents_unload() {
+    let (mut manager, host) = manager_with_host();
+    let plugin = manager.register_library(&fixtures().failing_stop).unwrap();
+    manager.load(&plugin).unwrap();
+    manager.start(&plugin).unwrap();
+
+    let error = manager.stop(&plugin).unwrap_err();
+    assert!(matches!(
+        error,
+        Error::PluginCall {
+            stage: FailureStage::Stop,
+            ..
+        }
+    ));
+    assert!(manager.is_loaded(&plugin));
+    assert!(matches!(
+        manager.state(&plugin),
+        Some(PluginState::Failed {
+            stage: FailureStage::Stop,
+            ..
+        })
+    ));
+
+    let error = manager.unload(&plugin).unwrap_err();
+    assert!(matches!(
+        error,
+        Error::PluginCall {
+            stage: FailureStage::Unload,
+            ..
+        }
+    ));
+    assert!(manager.is_loaded(&plugin));
+    assert!(
+        !host
+            .logs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line.contains("failing-stop:destroy")),
+        "destroy must not run after a failed stop"
+    );
+
+    let shutdown = manager.shutdown_all();
+    assert!(shutdown.failure.is_some());
+    // Dropping the manager now intentionally leaks this plugin's library and
+    // host context rather than unloading code that may still execute.
+}
+
+#[test]
+fn incompatible_abi_is_rejected() {
+    let mut manager = PluginManager::default();
+    let error = manager
+        .register_library(&fixtures().incompatible_abi)
+        .unwrap_err();
+    assert!(matches!(error, Error::AbiIncompatible { .. }), "{error}");
+}
+
+#[test]
+fn library_without_descriptor_is_rejected() {
+    let mut manager = PluginManager::default();
+    let error = manager
+        .register_library(&fixtures().no_descriptor)
+        .unwrap_err();
+    match error {
+        Error::Loader(loader) => {
+            assert_eq!(loader.kind(), rcpl_loader::LoadErrorKind::Symbol);
+        }
+        other => panic!("expected symbol error, got {other}"),
+    }
+}
+
+#[test]
+fn invalid_library_file_is_rejected() {
+    let path = temp_library_path("invalid");
+    fs::write(&path, b"this is not a native library").unwrap();
+    let mut manager = PluginManager::default();
+    let error = manager.register_library(&path).unwrap_err();
+    match error {
+        Error::Loader(loader) => {
+            assert_eq!(loader.kind(), rcpl_loader::LoadErrorKind::Open)
+        }
+        other => panic!("expected open error, got {other}"),
+    }
+    let _ = fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn host_policy_can_reject_a_plugin() {
+    let host = Arc::new(CapturingHost::default());
+    let mut manager = PluginManager::builder()
+        .host_services(host)
+        .policy(Arc::new(RejectAllPolicy))
+        .build();
+    let plugin = manager.register_library(&fixtures().healthy).unwrap();
+    let error = manager.load(&plugin).unwrap_err();
+    assert!(matches!(error, Error::PolicyRejected { .. }), "{error}");
+    assert!(matches!(
+        manager.state(&plugin),
+        Some(PluginState::Failed {
+            stage: FailureStage::Validation,
+            ..
+        })
+    ));
+    assert!(!manager.is_loaded(&plugin));
+}

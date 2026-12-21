@@ -1,0 +1,11 @@
+[package]
+name = "rcpl-metadata"
+description = "Application-independent plugin metadata and validation for RCPL"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+semver.workspace = true
