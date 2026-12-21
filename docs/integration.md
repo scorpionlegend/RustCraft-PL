@@ -348,6 +348,50 @@ Then add `.policy(Arc::new(AllowListedCapabilities))`.
 The policy runs before a library is loaded for use. It receives owned metadata,
 the canonical path, the ABI version, and host-specific metadata extensions.
 
+### Checksum and signature hooks
+
+`PluginPolicy` also has two default hooks:
+
+```rust
+use rcpl_runtime::{PluginArtifact, PluginPolicy, PolicyError};
+
+struct IntegrityPolicy {
+    // Host keys, expected digests, trust roots, caches, etc.
+}
+
+impl PluginPolicy for IntegrityPolicy {
+    fn check(&self, _candidate: rcpl_runtime::PluginCandidate<'_>) -> Result<(), PolicyError> {
+        Ok(())
+    }
+
+    fn check_checksum(&self, artifact: &PluginArtifact<'_>) -> Result<(), PolicyError> {
+        let bytes = artifact
+            .read_bytes()
+            .map_err(|error| PolicyError::new(error.to_string()))?;
+        // Compute your chosen digest (SHA-256, BLAKE3, ...) and compare it
+        // with a host-owned expected value.
+        let _digest = bytes;
+        Ok(())
+    }
+
+    fn check_signature(&self, artifact: &PluginArtifact<'_>) -> Result<(), PolicyError> {
+        // Read the host's detached signature format, verify it with the
+        // host's chosen algorithm, and check the signer against a trust root.
+        let _path = artifact.path();
+        Ok(())
+    }
+}
+```
+
+These hooks run before RCPL opens the library during registration/discovery and
+again before an instance is loaded. Check failures become
+`Error::ChecksumRejected` or `Error::SignatureRejected`. Hooks should be
+idempotent and may cache expensive verification results.
+
+RCPL provides no hash algorithm, key material, signature format, trust root, or
+network revocation service. It only provides the pre-load hook and reports the
+host's decision. A passing hook is not an RCPL trust statement.
+
 `examples/example-host/src/policies.rs` contains runnable examples for:
 
 - capability allowlists,

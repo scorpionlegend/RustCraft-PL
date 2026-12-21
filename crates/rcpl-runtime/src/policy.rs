@@ -20,14 +20,70 @@ pub struct PluginCandidate<'a> {
     pub extensions: MetadataExtensions,
 }
 
-/// Host-controlled authorization hook.
+/// Native artifact presented to checksum and signature hooks.
 ///
-/// RCPL does not define permissions or capabilities. An application can use
-/// this hook to enforce its own allowlists, signing policy, capability model,
-/// or user consent flow.
+/// The path is canonicalized by the manager before the hook runs. RCPL does not
+/// choose a checksum algorithm or signature scheme.
+#[derive(Clone, Copy, Debug)]
+pub struct PluginArtifact<'a> {
+    path: &'a Path,
+}
+
+impl<'a> PluginArtifact<'a> {
+    /// Creates an artifact view for a path.
+    pub fn new(path: &'a Path) -> Self {
+        Self { path }
+    }
+
+    /// Returns the artifact path.
+    pub fn path(&self) -> &'a Path {
+        self.path
+    }
+
+    /// Returns the final filename component, if any.
+    pub fn file_name(&self) -> Option<&'a std::ffi::OsStr> {
+        self.path.file_name()
+    }
+
+    /// Opens the artifact for streaming reads.
+    pub fn open(&self) -> std::io::Result<std::fs::File> {
+        std::fs::File::open(self.path)
+    }
+
+    /// Reads the complete artifact into memory.
+    ///
+    /// Prefer [`Self::open`] for large libraries or streaming hash/signature
+    /// implementations.
+    pub fn read_bytes(&self) -> std::io::Result<Vec<u8>> {
+        std::fs::read(self.path)
+    }
+}
+
+/// Host-controlled authorization hooks.
+///
+/// RCPL does not define permissions, capabilities, checksum algorithms, or
+/// signature schemes. An application uses these hooks to enforce its own
+/// allowlists, integrity policy, signing policy, capability model, or user
+/// consent flow.
+///
+/// Checksum and signature hooks run before a library is opened for discovery
+/// or loading. A successful hook means the host accepted the artifact; it does
+/// not mean RCPL established trust.
 pub trait PluginPolicy: Send + Sync {
-    /// Returns an error to reject the candidate.
+    /// Returns an error to reject the candidate metadata.
     fn check(&self, candidate: PluginCandidate<'_>) -> Result<(), PolicyError>;
+
+    /// Verifies the artifact's checksum using the host's algorithm and policy.
+    fn check_checksum(&self, artifact: &PluginArtifact<'_>) -> Result<(), PolicyError> {
+        let _ = artifact;
+        Ok(())
+    }
+
+    /// Verifies the artifact's signature using the host's trust policy.
+    fn check_signature(&self, artifact: &PluginArtifact<'_>) -> Result<(), PolicyError> {
+        let _ = artifact;
+        Ok(())
+    }
 }
 
 /// Policy that accepts every plugin.

@@ -27,7 +27,8 @@ RCPL assumes:
 - Opaque handles and no host dereference of plugin state.
 - Panic guards on the plugin side and panic containment in host callbacks.
 - Host-controlled discovery paths and deterministic filename filtering.
-- Host policy before a plugin instance is created. Discovery inspection already executes native descriptor code.
+- Host policy before a plugin instance is created. Discovery inspection already executes native descriptor code unless the host's artifact hooks reject it first.
+- Host-owned checksum and signature hooks that run before the native library is opened. RCPL supplies no algorithms, keys, trust roots, or signature format.
 - No unloading while a stop failure indicates plugin code may still run.
 - RCPL resolves plugin symbols from a specific library handle; Unix libraries open with `RTLD_LOCAL`, and Windows loading avoids the current directory through search flags. These reduce accidental symbol and path collisions; they do not restrict what loaded code can do.
 - Intentional resource leaks rather than use-after-unload when shutdown fails.
@@ -52,7 +53,19 @@ RCPL does **not** provide:
 - safe recovery after a plugin's stop function fails,
 - sandboxing of services the host chooses to expose.
 
-ABI validation happens *after* native code has already been mapped and the descriptor getter has already been called. A malicious library can execute during loading through platform initializers or the descriptor getter.
+When configured, the host's checksum and signature hooks run before a candidate is opened. ABI validation still happens *after* native code has been mapped and the descriptor getter called. Once opened, a malicious library can execute during loading through platform initializers or the descriptor getter.
+
+The hooks verify a path and then the loader opens that path later. An attacker who can replace the file between those operations can defeat the check. Use filesystem permissions, trusted directories, and operating-system code-signing controls where that race matters.
+
+## Checksum and signature hooks
+
+`PluginPolicy::check_checksum` and `check_signature` are integration points, not
+implementations. The host chooses the digest, signature scheme, key material,
+trust roots, revocation policy, and failure behavior. RCPL passes an opaque
+artifact path and runs the hooks before opening the library.
+
+Passing these hooks means only that the host's code returned success. It is not
+an RCPL trust decision, and RCPL does not claim a plugin is trustworthy.
 
 ## Native code cannot be validated structurally
 

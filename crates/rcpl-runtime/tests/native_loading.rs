@@ -3,12 +3,14 @@
 
 use rcpl_runtime::{
     ActivationOptions, Error, FailureStage, HostServices, LogLevel, MetadataOverlay,
-    MetadataSource, MetadataSourceContext, MetadataSourceError, PluginAction, PluginCandidate,
-    PluginEvent, PluginId, PluginManager, PluginPolicy, PluginState, PolicyError, RecoveryOutcome,
+    MetadataSource, MetadataSourceContext, MetadataSourceError, PluginAction, PluginArtifact,
+    PluginCandidate, PluginEvent, PluginId, PluginManager, PluginPolicy, PluginState, PolicyError,
+    RecoveryOutcome,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Default)]
@@ -62,6 +64,60 @@ impl MetadataSource for SidecarTestSource {
             .extensions
             .insert("test.host", TestHostExtension { value: 42 });
         Ok(Some(overlay))
+    }
+}
+
+struct RejectChecksumPolicy;
+
+impl PluginPolicy for RejectChecksumPolicy {
+    fn check(&self, _candidate: PluginCandidate<'_>) -> Result<(), PolicyError> {
+        Ok(())
+    }
+
+    fn check_checksum(&self, artifact: &PluginArtifact<'_>) -> Result<(), PolicyError> {
+        let bytes = artifact
+            .read_bytes()
+            .map_err(|error| PolicyError::new(error.to_string()))?;
+        if bytes.is_empty() {
+            return Err(PolicyError::new("artifact was empty"));
+        }
+        Err(PolicyError::new("checksum rejected by test policy"))
+    }
+}
+
+struct RejectSignaturePolicy;
+
+impl PluginPolicy for RejectSignaturePolicy {
+    fn check(&self, _candidate: PluginCandidate<'_>) -> Result<(), PolicyError> {
+        Ok(())
+    }
+
+    fn check_signature(&self, artifact: &PluginArtifact<'_>) -> Result<(), PolicyError> {
+        let bytes = artifact
+            .read_bytes()
+            .map_err(|error| PolicyError::new(error.to_string()))?;
+        if bytes.is_empty() {
+            return Err(PolicyError::new("artifact was empty"));
+        }
+        Err(PolicyError::new("signature rejected by test policy"))
+    }
+}
+
+struct RejectSignatureOnLoadPolicy {
+    calls: AtomicUsize,
+}
+
+impl PluginPolicy for RejectSignatureOnLoadPolicy {
+    fn check(&self, _candidate: PluginCandidate<'_>) -> Result<(), PolicyError> {
+        Ok(())
+    }
+
+    fn check_signature(&self, _artifact: &PluginArtifact<'_>) -> Result<(), PolicyError> {
+        if self.calls.fetch_add(1, Ordering::Relaxed) == 0 {
+            Ok(())
+        } else {
+            Err(PolicyError::new("signature rejected on load"))
+        }
     }
 }
 
@@ -564,6 +620,44 @@ fn invalid_library_file_is_rejected() {
         other => panic!("expected open error, got {other}"),
     }
     let _ = fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn checksum_hook_rejects_before_library_inspection() {
+    let mut manager = PluginManager::builder()
+        .policy(Arc::new(RejectChecksumPolicy))
+        .build();
+    let error = manager.register_library(&fixtures().healthy).unwrap_err();
+    assert!(matches!(error, Error::ChecksumRejected { .. }), "{error}");
+}
+
+#[test]
+fn signature_hook_rejects_before_library_inspection() {
+    let mut manager = PluginManager::builder()
+        .policy(Arc::new(RejectSignaturePolicy))
+        .build();
+    let error = manager.register_library(&fixtures().healthy).unwrap_err();
+    assert!(matches!(error, Error::SignatureRejected { .. }), "{error}");
+}
+
+#[test]
+fn artifact_hook_failure_at_load_sets_validation_state() {
+    let mut manager = PluginManager::builder()
+        .policy(Arc::new(RejectSignatureOnLoadPolicy {
+            calls: AtomicUsize::new(0),
+        }))
+        .build();
+    let plugin = manager.register_library(&fixtures().healthy).unwrap();
+    let error = manager.load(&plugin).unwrap_err();
+    assert!(matches!(error, Error::SignatureRejected { .. }), "{error}");
+    assert!(!manager.is_loaded(&plugin));
+    assert!(matches!(
+        manager.state(&plugin),
+        Some(PluginState::Failed {
+            stage: FailureStage::Validation,
+            ..
+        })
+    ));
 }
 
 #[test]

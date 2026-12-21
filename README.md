@@ -32,6 +32,7 @@ code. Any Rust application can embed it.
 - Optional TOML and JSON sidecar-manifest adapters behind Cargo features.
 - Typed, namespaced host metadata extensions kept outside the core ABI.
 - Origin-aware metadata conflict rules for descriptors, manifests, and installed-package databases.
+- Host-owned checksum and signature verification hooks that run before native loading.
 - Host-configurable metadata requirements, plugin policy, services, and
   discovery locations.
 - Defensive unload behavior: a plugin whose shutdown fails is never unloaded

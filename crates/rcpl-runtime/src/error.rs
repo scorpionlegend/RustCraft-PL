@@ -103,6 +103,20 @@ pub enum Error {
         /// Policy reason.
         reason: String,
     },
+    /// The host checksum hook rejected an artifact.
+    ChecksumRejected {
+        /// Artifact path.
+        path: PathBuf,
+        /// Host-provided reason.
+        reason: String,
+    },
+    /// The host signature hook rejected an artifact.
+    SignatureRejected {
+        /// Artifact path.
+        path: PathBuf,
+        /// Host-provided reason.
+        reason: String,
+    },
     /// A different library already uses the same identifier.
     DuplicatePlugin {
         /// Duplicated identifier.
@@ -240,6 +254,16 @@ impl fmt::Display for Error {
             Self::PolicyRejected { plugin, reason } => {
                 write!(f, "host policy rejected plugin {plugin}: {reason}")
             }
+            Self::ChecksumRejected { path, reason } => write!(
+                f,
+                "host checksum hook rejected artifact '{}': {reason}",
+                path.display()
+            ),
+            Self::SignatureRejected { path, reason } => write!(
+                f,
+                "host signature hook rejected artifact '{}': {reason}",
+                path.display()
+            ),
             Self::DuplicatePlugin {
                 id,
                 existing_path,

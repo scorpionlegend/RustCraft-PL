@@ -53,7 +53,7 @@ pub use manager::{
     PluginFailure, PluginManager, PluginManagerBuilder, PluginRecord, RecoveryOutcome,
     ResolvedSymbol, ShutdownReport,
 };
-pub use policy::{AllowAllPolicy, PluginCandidate, PluginPolicy, PolicyError};
+pub use policy::{AllowAllPolicy, PluginArtifact, PluginCandidate, PluginPolicy, PolicyError};
 pub use state::{FailureStage, PluginState};
 
 // Re-export types that appear in the public API so hosts do not need to add

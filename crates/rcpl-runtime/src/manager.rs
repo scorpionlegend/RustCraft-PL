@@ -3,7 +3,7 @@ use crate::{
     error::{Error, PluginAction},
     host::{HostRuntime, HostServices, NoopHostServices, PluginEvent},
     loaded::LoadedPlugin,
-    policy::{AllowAllPolicy, PluginCandidate, PluginPolicy},
+    policy::{AllowAllPolicy, PluginArtifact, PluginCandidate, PluginPolicy},
     state::{FailureStage, PluginState},
 };
 use rcpl_abi::AbiVersion;
@@ -497,6 +497,7 @@ impl PluginManager {
     /// Re-registering the same plugin from the same canonical path is
     /// idempotent. A second path claiming an existing identifier is rejected.
     pub fn register_library(&mut self, path: impl AsRef<Path>) -> Result<PluginId, Error> {
+        self.verify_artifact(path.as_ref())?;
         let native = NativePlugin::open(
             path.as_ref(),
             &self.config.metadata_requirements,
@@ -604,6 +605,11 @@ impl PluginManager {
         }
         if self.loaded.contains_key(id) {
             return Ok(());
+        }
+
+        if let Err(error) = self.verify_artifact(&path) {
+            self.record_failure(id, FailureStage::Validation, error.to_string());
+            return Err(error);
         }
 
         if let Err(error) = self.authorize(
@@ -1029,6 +1035,28 @@ impl PluginManager {
                 .map(|record| record.metadata.clone()),
         )
         .map_err(Error::Dependency)
+    }
+
+    fn verify_artifact(&self, path: &Path) -> Result<(), Error> {
+        let canonical = fs::canonicalize(path).map_err(|error| Error::Io {
+            path: path.to_path_buf(),
+            kind: error.kind(),
+            message: error.to_string(),
+        })?;
+        let artifact = PluginArtifact::new(&canonical);
+        self.policy
+            .check_checksum(&artifact)
+            .map_err(|error| Error::ChecksumRejected {
+                path: canonical.clone(),
+                reason: error.message().to_owned(),
+            })?;
+        self.policy
+            .check_signature(&artifact)
+            .map_err(|error| Error::SignatureRejected {
+                path: canonical,
+                reason: error.message().to_owned(),
+            })?;
+        Ok(())
     }
 
     fn authorize(

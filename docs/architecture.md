@@ -56,8 +56,10 @@ lower-level crates independently.
 - Directory entries are sorted; canonical paths are deduplicated.
 - Symbolic links are not followed, avoiding directory loops and surprising
   path escapes.
-- Every candidate is inspected. A non-plugin native library, incompatible
-  ABI, malformed descriptor, or duplicate identifier becomes a
+- Host checksum and signature hooks run before a candidate is opened. A
+  rejection becomes a `DiscoveryFailure` without mapping the library.
+- Every accepted candidate is inspected. A non-plugin native library,
+  incompatible ABI, malformed descriptor, or duplicate identifier becomes a
   `DiscoveryFailure`; one bad file does not abort the scan.
 - Registration records owned metadata and unloads the inspection copy of the
   library. Loading happens later.
