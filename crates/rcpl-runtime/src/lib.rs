@@ -52,9 +52,9 @@ pub use host::{
     PluginEvent, PluginEventFailure, PluginEventKind,
 };
 pub use manager::{
-    ActivationOptions, ActivationReport, DiscoveryFailure, DiscoveryReport, ManagerConfig,
-    PluginFailure, PluginManager, PluginManagerBuilder, PluginRecord, RecoveryOutcome,
-    ResolvedSymbol, ShutdownReport,
+    ActivationOptions, ActivationReport, DiscoveryFailure, DiscoveryPathResult,
+    DiscoveryPathSummary, DiscoveryReport, ManagerConfig, PluginFailure, PluginManager,
+    PluginManagerBuilder, PluginRecord, RecoveryOutcome, ResolvedSymbol, ShutdownReport,
 };
 pub use policy::{AllowAllPolicy, PluginArtifact, PluginCandidate, PluginPolicy, PolicyError};
 pub use state::{FailureStage, PluginState};

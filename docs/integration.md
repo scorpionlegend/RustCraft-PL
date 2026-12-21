@@ -416,7 +416,28 @@ for id in &report.discovered {
 for failure in &report.failures {
     eprintln!("rejected {}: {}", failure.path.display(), failure.error);
 }
+for summary in &report.path_summaries {
+    match &summary.result {
+        rcpl_runtime::DiscoveryPathResult::Registered { plugin_id } => {
+            println!("registered {plugin_id} from {}", summary.path.display());
+        }
+        rcpl_runtime::DiscoveryPathResult::AlreadyRegistered { plugin_id } => {
+            println!("already registered {plugin_id} from {}", summary.path.display());
+        }
+        rcpl_runtime::DiscoveryPathResult::Rejected { message } => {
+            eprintln!("rejected {}: {message}", summary.path.display());
+        }
+        rcpl_runtime::DiscoveryPathResult::ScanFailed { message } => {
+            eprintln!("scan failed at {}: {message}", summary.path.display());
+        }
+        _ => {}
+    }
+}
 ```
+
+`path_summaries` is sorted by path and has one entry per candidate library or
+directory error. `AlreadyRegistered` appears when the same canonical path is
+scanned again or is idempotently registered.
 
 Or register an exact library:
 

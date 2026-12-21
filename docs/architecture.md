@@ -71,6 +71,9 @@ the generic extension store.
 - Every accepted candidate is inspected. A non-plugin native library,
   incompatible ABI, malformed descriptor, or duplicate identifier becomes a
   `DiscoveryFailure`; one bad file does not abort the scan.
+- `DiscoveryReport::path_summaries` records a structured outcome for every
+  candidate and directory error: registered, already registered, rejected, or
+  scan failed. Summaries are sorted by path for deterministic diagnostics.
 - Registration records owned metadata and unloads the inspection copy of the
   library. Loading happens later.
 

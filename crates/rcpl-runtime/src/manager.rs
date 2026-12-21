@@ -245,6 +245,53 @@ pub struct DiscoveryFailure {
     pub error: Error,
 }
 
+/// Outcome for one filesystem path encountered during discovery.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum DiscoveryPathResult {
+    /// The plugin was registered by this scan.
+    Registered {
+        /// Plugin identifier.
+        plugin_id: PluginId,
+    },
+    /// The same plugin was already registered from this path.
+    AlreadyRegistered {
+        /// Plugin identifier.
+        plugin_id: PluginId,
+    },
+    /// A candidate library was rejected.
+    Rejected {
+        /// Diagnostic summary. The structured error is in `DiscoveryFailure`.
+        message: String,
+    },
+    /// A directory or path could not be scanned.
+    ScanFailed {
+        /// Diagnostic summary. The structured error is in `DiscoveryFailure`.
+        message: String,
+    },
+}
+
+impl DiscoveryPathResult {
+    /// Returns the plugin identifier for registered outcomes.
+    pub fn plugin_id(&self) -> Option<&PluginId> {
+        match self {
+            Self::Registered { plugin_id } | Self::AlreadyRegistered { plugin_id } => {
+                Some(plugin_id)
+            }
+            Self::Rejected { .. } | Self::ScanFailed { .. } => None,
+        }
+    }
+}
+
+/// Per-path discovery diagnostic.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DiscoveryPathSummary {
+    /// Canonical candidate path or directory path.
+    pub path: PathBuf,
+    /// What happened at this path.
+    pub result: DiscoveryPathResult,
+}
+
 /// Result of scanning configured directories.
 #[derive(Debug, Default)]
 pub struct DiscoveryReport {
@@ -252,12 +299,21 @@ pub struct DiscoveryReport {
     pub discovered: Vec<PluginId>,
     /// Candidates that could not be registered.
     pub failures: Vec<DiscoveryFailure>,
+    /// One structured outcome per candidate or directory error, sorted by path.
+    pub path_summaries: Vec<DiscoveryPathSummary>,
 }
 
 impl DiscoveryReport {
     /// Returns whether no failures occurred.
     pub fn is_clean(&self) -> bool {
         self.failures.is_empty()
+    }
+
+    /// Returns the summary for a path.
+    pub fn summary_for(&self, path: &Path) -> Option<&DiscoveryPathSummary> {
+        self.path_summaries
+            .iter()
+            .find(|summary| summary.path == path)
     }
 }
 
@@ -486,14 +542,44 @@ impl PluginManager {
                 self.config.recursive_discovery,
                 &mut paths,
                 &mut report.failures,
+                &mut report.path_summaries,
             );
         }
         for path in paths {
+            let already_registered = self.records.values().any(|record| record.path == path);
             match self.register_library(&path) {
-                Ok(id) => report.discovered.push(id),
-                Err(error) => report.failures.push(DiscoveryFailure { path, error }),
+                Ok(plugin_id) => {
+                    report.path_summaries.push(DiscoveryPathSummary {
+                        path,
+                        result: if already_registered {
+                            DiscoveryPathResult::AlreadyRegistered {
+                                plugin_id: plugin_id.clone(),
+                            }
+                        } else {
+                            DiscoveryPathResult::Registered {
+                                plugin_id: plugin_id.clone(),
+                            }
+                        },
+                    });
+                    report.discovered.push(plugin_id);
+                }
+                Err(error) => {
+                    report.path_summaries.push(DiscoveryPathSummary {
+                        path: path.clone(),
+                        result: DiscoveryPathResult::Rejected {
+                            message: error.to_string(),
+                        },
+                    });
+                    report.failures.push(DiscoveryFailure { path, error });
+                }
             }
         }
+        report
+            .failures
+            .sort_by(|left, right| left.path.cmp(&right.path));
+        report
+            .path_summaries
+            .sort_by(|left, right| left.path.cmp(&right.path));
         report
     }
 
@@ -1276,18 +1362,26 @@ fn collect_library_paths(
     recursive: bool,
     output: &mut BTreeSet<PathBuf>,
     failures: &mut Vec<DiscoveryFailure>,
+    summaries: &mut Vec<DiscoveryPathSummary>,
 ) {
     let mut stack = vec![directory.to_path_buf()];
     while let Some(directory) = stack.pop() {
         let entries = match fs::read_dir(&directory) {
             Ok(entries) => entries,
             Err(error) => {
+                let message = error.to_string();
+                summaries.push(DiscoveryPathSummary {
+                    path: directory.clone(),
+                    result: DiscoveryPathResult::ScanFailed {
+                        message: message.clone(),
+                    },
+                });
                 failures.push(DiscoveryFailure {
                     path: directory.clone(),
                     error: Error::Io {
                         path: directory,
                         kind: error.kind(),
-                        message: error.to_string(),
+                        message,
                     },
                 });
                 continue;
@@ -1297,14 +1391,23 @@ fn collect_library_paths(
         for entry in entries {
             match entry {
                 Ok(entry) => paths.push(entry.path()),
-                Err(error) => failures.push(DiscoveryFailure {
-                    path: directory.clone(),
-                    error: Error::Io {
+                Err(error) => {
+                    let message = error.to_string();
+                    summaries.push(DiscoveryPathSummary {
                         path: directory.clone(),
-                        kind: error.kind(),
-                        message: error.to_string(),
-                    },
-                }),
+                        result: DiscoveryPathResult::ScanFailed {
+                            message: message.clone(),
+                        },
+                    });
+                    failures.push(DiscoveryFailure {
+                        path: directory.clone(),
+                        error: Error::Io {
+                            path: directory.clone(),
+                            kind: error.kind(),
+                            message,
+                        },
+                    });
+                }
             }
         }
         paths.sort();
@@ -1312,12 +1415,19 @@ fn collect_library_paths(
             let metadata = match fs::symlink_metadata(&path) {
                 Ok(metadata) => metadata,
                 Err(error) => {
+                    let message = error.to_string();
+                    summaries.push(DiscoveryPathSummary {
+                        path: path.clone(),
+                        result: DiscoveryPathResult::ScanFailed {
+                            message: message.clone(),
+                        },
+                    });
                     failures.push(DiscoveryFailure {
                         path: path.clone(),
                         error: Error::Io {
                             path,
                             kind: error.kind(),
-                            message: error.to_string(),
+                            message,
                         },
                     });
                     continue;
@@ -1332,14 +1442,23 @@ fn collect_library_paths(
                     Ok(path) => {
                         output.insert(path);
                     }
-                    Err(error) => failures.push(DiscoveryFailure {
-                        path: path.clone(),
-                        error: Error::Io {
-                            path,
-                            kind: error.kind(),
-                            message: error.to_string(),
-                        },
-                    }),
+                    Err(error) => {
+                        let message = error.to_string();
+                        summaries.push(DiscoveryPathSummary {
+                            path: path.clone(),
+                            result: DiscoveryPathResult::ScanFailed {
+                                message: message.clone(),
+                            },
+                        });
+                        failures.push(DiscoveryFailure {
+                            path: path.clone(),
+                            error: Error::Io {
+                                path,
+                                kind: error.kind(),
+                                message,
+                            },
+                        });
+                    }
                 }
             }
         }
@@ -1396,6 +1515,11 @@ mod tests {
         let report = manager.discover();
         assert!(report.discovered.is_empty());
         assert_eq!(report.failures.len(), 1);
+        assert_eq!(report.path_summaries.len(), 1);
+        assert!(matches!(
+            report.path_summaries[0].result,
+            DiscoveryPathResult::ScanFailed { .. }
+        ));
     }
 
     #[test]
@@ -1407,6 +1531,11 @@ mod tests {
         let report = manager.discover();
         assert!(report.discovered.is_empty());
         assert_eq!(report.failures.len(), 1);
+        assert_eq!(report.path_summaries.len(), 1);
+        assert!(matches!(
+            report.path_summaries[0].result,
+            DiscoveryPathResult::Rejected { .. }
+        ));
         let _ = fs::remove_dir_all(directory);
     }
 

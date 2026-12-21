@@ -2,10 +2,10 @@
 //! through the runtime.
 
 use rcpl_runtime::{
-    ActivationOptions, CorrelationId, Error, FailureStage, HostServices, LogLevel, MetadataOverlay,
-    MetadataSource, MetadataSourceContext, MetadataSourceError, PluginAction, PluginArtifact,
-    PluginCandidate, PluginEvent, PluginEventKind, PluginId, PluginManager, PluginPolicy,
-    PluginState, PolicyError, RecoveryOutcome,
+    ActivationOptions, CorrelationId, DiscoveryPathResult, Error, FailureStage, HostServices,
+    LogLevel, MetadataOverlay, MetadataSource, MetadataSourceContext, MetadataSourceError,
+    PluginAction, PluginArtifact, PluginCandidate, PluginEvent, PluginEventKind, PluginId,
+    PluginManager, PluginPolicy, PluginState, PolicyError, RecoveryOutcome,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -399,6 +399,57 @@ fn discovery_classifies_valid_and_invalid_fixtures() {
         .failures
         .iter()
         .any(|failure| matches!(failure.error, Error::Loader(_))));
+    assert_eq!(
+        report.path_summaries.len(),
+        report.discovered.len() + report.failures.len()
+    );
+    let healthy_summary = report
+        .path_summaries
+        .iter()
+        .find(|summary| {
+            summary
+                .path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.contains("healthy_plugin"))
+        })
+        .expect("healthy plugin summary");
+    assert!(matches!(
+        healthy_summary.result,
+        DiscoveryPathResult::Registered { .. }
+    ));
+    let incompatible_summary = report
+        .path_summaries
+        .iter()
+        .find(|summary| {
+            summary
+                .path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.contains("incompatible_abi_plugin"))
+        })
+        .expect("incompatible plugin summary");
+    assert!(matches!(
+        incompatible_summary.result,
+        DiscoveryPathResult::Rejected { .. }
+    ));
+
+    let second = manager.discover();
+    let healthy_summary = second
+        .path_summaries
+        .iter()
+        .find(|summary| {
+            summary
+                .path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.contains("healthy_plugin"))
+        })
+        .expect("second healthy plugin summary");
+    assert!(matches!(
+        healthy_summary.result,
+        DiscoveryPathResult::AlreadyRegistered { .. }
+    ));
 }
 
 #[test]

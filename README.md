@@ -24,6 +24,8 @@ code. Any Rust application can embed it.
 - Discovery, metadata inspection, registration, enable/disable, load, start,
   stop, unload, state tracking, and structured lifecycle events with stable
   kinds, plugin context, and optional sequence correlation IDs.
+- Per-path discovery diagnostics for registered, already-registered, rejected,
+  and scan-failed paths.
 - Dependency validation, semantic-version checks, optional dependencies,
   deterministic ordering, and cycle detection.
 - Batch activation with optional best-effort rollback and safe failure recovery.
