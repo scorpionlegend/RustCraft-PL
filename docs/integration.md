@@ -542,6 +542,15 @@ println!("active: {}", manager.is_active(&id));
 Plugin identifiers are deterministic `BTreeMap` keys, so iteration order is
 stable.
 
+For a complete state dump, run the diagnostics example:
+
+```text
+cargo run -p example-host --bin rcpl-diagnostics
+cargo run -p example-host --bin rcpl-diagnostics -- --dir path/to/plugins
+```
+
+It prints manager configuration, per-plugin records, loaded and active state, metadata provenance, extension namespaces, dependency declarations, inspection-cache counters, discovery path summaries, activation results, and shutdown results.
+
 ## 9. Enable and disable
 
 ```rust

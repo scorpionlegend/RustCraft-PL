@@ -120,6 +120,7 @@ state management, host logging, events, and panic guards.
 cargo build --workspace
 cargo test --workspace
 cargo run -p example-host
+cargo run -p example-host --bin rcpl-diagnostics
 ```
 
 The runtime integration tests build real `cdylib` fixtures and exercise
