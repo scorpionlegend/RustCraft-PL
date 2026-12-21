@@ -125,6 +125,8 @@ cargo run -p example-host --bin rcpl-diagnostics
 
 See [Log and event routing](docs/logging-events.md) for GUI, CLI, and service
 host callback patterns.
+See [Benchmarks](docs/benchmarks.md) for performance benchmark commands and
+scope.
 
 The runtime integration tests build real `cdylib` fixtures and exercise
 successful loading, multiple plugins, dependency order, initialization failure,

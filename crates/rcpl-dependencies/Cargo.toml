@@ -10,3 +10,7 @@ authors.workspace = true
 [dependencies]
 rcpl-metadata.workspace = true
 semver.workspace = true
+
+[[bench]]
+name = "resolution"
+harness = false

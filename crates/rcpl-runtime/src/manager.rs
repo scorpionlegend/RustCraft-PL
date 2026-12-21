@@ -389,6 +389,11 @@ pub struct ShutdownReport {
     pub unloaded: Vec<PluginId>,
     /// First failure that stopped an orderly shutdown.
     pub failure: Option<PluginFailure>,
+    /// Plugins still loaded after shutdown, including the plugin that failed.
+    ///
+    /// When non-empty, `failure` explains why orderly shutdown stopped. The
+    /// manager retains these instances rather than risking unsafe unload.
+    pub retained: Vec<PluginId>,
 }
 
 impl ShutdownReport {
@@ -1163,6 +1168,7 @@ impl PluginManager {
                 }
             }
         }
+        report.retained = self.loaded.keys().cloned().collect();
         report
     }
 

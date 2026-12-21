@@ -553,6 +553,25 @@ cargo run -p example-host --bin rcpl-diagnostics -- --dir path/to/plugins
 
 It prints manager configuration, per-plugin records, loaded and active state, metadata provenance, extension namespaces, dependency declarations, inspection-cache counters, discovery path summaries, activation results, and shutdown results.
 
+## Explaining plugin outcomes
+
+Use structured errors and reports as the operator-facing source of truth:
+
+- Discovery failures pair the candidate path with an `Error` explaining
+  rejection (for example, an incompatible ABI, invalid descriptor, or policy
+  rejection). `DiscoveryPathSummary` also gives a concise per-path result.
+- Activation failures include the plugin ID and the original error. A failed
+  plugin record retains its `FailureStage` and diagnostic message in
+  `PluginState::Failed`; check `manager.is_loaded(id)` separately because a
+  failed stop can leave the native instance loaded.
+- `ShutdownReport::failure` explains the first error that stopped orderly
+  shutdown. `ShutdownReport::retained` explicitly lists every plugin still
+  loaded afterward. Those instances are kept loaded to preserve lifecycle and
+  dependency safety; retry shutdown after resolving the reported problem.
+
+The diagnostics example prints discovery and activation errors and reports both
+unloaded and still-loaded plugin IDs at shutdown.
+
 ## 9. Enable and disable
 
 ```rust

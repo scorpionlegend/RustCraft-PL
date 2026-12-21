@@ -954,6 +954,9 @@ fn metadata_conflict(
 }
 
 /// Metadata parsing or validation failure.
+///
+/// Display bounds and escapes externally supplied text. Derived `Debug` output
+/// retains raw values and should not be treated as sanitized log output.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum MetadataError {
@@ -1066,7 +1069,10 @@ impl fmt::Display for MetadataError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidPluginId { value, reason } => {
-                write!(f, "invalid plugin id {value:?}: {reason}")
+                f.write_str("invalid plugin id ")?;
+                write_diagnostic_text(f, value, 128)?;
+                f.write_str(": ")?;
+                write_diagnostic_text(f, reason, 128)
             }
             Self::EmptyName => f.write_str("plugin name must not be empty"),
             Self::NameTooLong { len, max } => {
@@ -1087,7 +1093,9 @@ impl fmt::Display for MetadataError {
             }
             Self::EmptyCapability => f.write_str("capability names must not be empty"),
             Self::CapabilityNotAllowed { capability } => {
-                write!(f, "capability {capability:?} is not allowed by host policy")
+                f.write_str("capability ")?;
+                write_diagnostic_text(f, capability, 128)?;
+                f.write_str(" is not allowed by host policy")
             }
             Self::TooManyDependencies { count, max } => {
                 write!(f, "plugin declares {count} dependencies; maximum is {max}")
@@ -1097,13 +1105,22 @@ impl fmt::Display for MetadataError {
             }
             Self::SelfDependency { id } => write!(f, "plugin {id} depends on itself"),
             Self::InvalidVersion { value, message } => {
-                write!(f, "invalid semantic version {value:?}: {message}")
+                f.write_str("invalid semantic version ")?;
+                write_diagnostic_text(f, value, 128)?;
+                f.write_str(": ")?;
+                write_diagnostic_text(f, message, 256)
             }
             Self::InvalidVersionRequirement { value, message } => {
-                write!(f, "invalid version requirement {value:?}: {message}")
+                f.write_str("invalid version requirement ")?;
+                write_diagnostic_text(f, value, 128)?;
+                f.write_str(": ")?;
+                write_diagnostic_text(f, message, 256)
             }
             Self::MetadataSourceFailed { source, message } => {
-                write!(f, "metadata source {source:?} failed: {message}")
+                f.write_str("metadata source ")?;
+                write_diagnostic_text(f, source, 128)?;
+                f.write_str(" failed: ")?;
+                write_diagnostic_text(f, message, 512)
             }
             Self::MetadataConflict {
                 source,
@@ -1111,12 +1128,34 @@ impl fmt::Display for MetadataError {
                 field,
                 existing_value,
                 source_value,
-            } => write!(
-                f,
-                "metadata source {source:?} ({origin}) conflicts on {field}: existing {existing_value:?}, contributed {source_value:?}"
-            ),
+            } => {
+                f.write_str("metadata source ")?;
+                write_diagnostic_text(f, source, 128)?;
+                write!(f, " ({origin}) conflicts on {field}: existing ")?;
+                write_diagnostic_text(f, existing_value, 256)?;
+                f.write_str(", contributed ")?;
+                write_diagnostic_text(f, source_value, 256)
+            }
         }
     }
+}
+
+/// Writes untrusted diagnostic text with control characters escaped and a
+/// character-count limit. Keep structured error fields intact for callers;
+/// only the human-readable rendering is shortened.
+fn write_diagnostic_text(f: &mut fmt::Formatter<'_>, value: &str, max_chars: usize) -> fmt::Result {
+    use fmt::Write;
+
+    let mut chars = value.chars();
+    for character in chars.by_ref().take(max_chars) {
+        for escaped in character.escape_debug() {
+            f.write_char(escaped)?;
+        }
+    }
+    if chars.next().is_some() {
+        f.write_str("…")?;
+    }
+    Ok(())
 }
 
 impl std::error::Error for MetadataError {}
@@ -1131,6 +1170,20 @@ mod tests {
             "Test",
             Version::parse("1.2.3").unwrap(),
         )
+    }
+
+    #[test]
+    fn error_display_bounds_and_escapes_untrusted_text() {
+        let error = MetadataError::MetadataSourceFailed {
+            source: "s".repeat(10_000),
+            message: format!("{}\nsecret-like-detail", "x".repeat(10_000)),
+        };
+        let display = error.to_string();
+
+        assert!(display.len() < 700);
+        assert!(display.ends_with('…'));
+        assert!(!display.contains('\n'));
+        assert!(!display.contains("secret-like-detail"));
     }
 
     #[test]

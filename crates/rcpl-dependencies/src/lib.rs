@@ -598,6 +598,106 @@ mod tests {
     }
 
     #[test]
+    fn resolves_many_independent_plugins() {
+        const PLUGINS: usize = 4_096;
+        let plugins = (0..PLUGINS)
+            .map(|index| plugin(&format!("stress.plugin.{index:04}"), "1.0.0", &[]))
+            .collect();
+        let graph = graph(plugins);
+
+        let resolution = graph.resolve_all(&ResolutionOptions::default()).unwrap();
+
+        assert_eq!(resolution.order.len(), PLUGINS);
+        assert_eq!(
+            resolution.order.first().unwrap().as_str(),
+            "stress.plugin.0000"
+        );
+        assert_eq!(
+            resolution.order.last().unwrap().as_str(),
+            format!("stress.plugin.{:04}", PLUGINS - 1)
+        );
+    }
+
+    #[test]
+    fn resolves_deep_dependency_chain_without_recursive_traversal() {
+        const DEPTH: usize = 4_096;
+        let plugins = (0..DEPTH)
+            .map(|index| {
+                let mut metadata = PluginMetadata::new(
+                    PluginId::new(format!("stress.chain.{index:04}")).unwrap(),
+                    format!("Stress plugin {index}"),
+                    Version::parse("1.0.0").unwrap(),
+                );
+                if index > 0 {
+                    let dependency = format!("stress.chain.{:04}", index - 1);
+                    metadata
+                        .add_dependency(DependencySpec::parse(&dependency, "^1", false).unwrap());
+                }
+                metadata
+            })
+            .collect();
+        let graph = graph(plugins);
+        let root = PluginId::new(format!("stress.chain.{:04}", DEPTH - 1)).unwrap();
+
+        let resolution = graph
+            .resolve_one(&root, &ResolutionOptions::default())
+            .unwrap();
+
+        assert_eq!(resolution.order.len(), DEPTH);
+        assert_eq!(
+            resolution.order.first().unwrap().as_str(),
+            "stress.chain.0000"
+        );
+        assert_eq!(resolution.order.last(), Some(&root));
+    }
+
+    #[test]
+    fn resolution_is_deterministic_and_bounded_for_a_broad_graph() {
+        const PLUGINS: usize = 2_048;
+
+        let make_graph = |reverse_plugins: bool, reverse_dependencies: bool| {
+            let mut indexes: Vec<usize> = (0..PLUGINS).collect();
+            if reverse_plugins {
+                indexes.reverse();
+            }
+            let plugins = indexes
+                .into_iter()
+                .map(|index| {
+                    let mut metadata = PluginMetadata::new(
+                        PluginId::new(format!("stress.broad.{index:04}")).unwrap(),
+                        format!("Broad graph plugin {index}"),
+                        Version::parse("1.0.0").unwrap(),
+                    );
+                    let mut dependencies: Vec<usize> = (index.saturating_sub(3)..index).collect();
+                    if reverse_dependencies {
+                        dependencies.reverse();
+                    }
+                    for dependency in dependencies {
+                        let id = format!("stress.broad.{dependency:04}");
+                        metadata.add_dependency(DependencySpec::parse(&id, "^1", false).unwrap());
+                    }
+                    metadata
+                })
+                .collect();
+            graph(plugins)
+        };
+
+        let forward = make_graph(false, false);
+        let permuted = make_graph(true, true);
+        let first = forward.resolve_all(&ResolutionOptions::default()).unwrap();
+        let second = permuted.resolve_all(&ResolutionOptions::default()).unwrap();
+
+        assert_eq!(first.order, second.order);
+        assert_eq!(first.order.len(), PLUGINS);
+        assert!(first.optional_unavailable.is_empty());
+        assert_eq!(first.order.first().unwrap().as_str(), "stress.broad.0000");
+        assert_eq!(
+            first.order.last().unwrap().as_str(),
+            format!("stress.broad.{:04}", PLUGINS - 1)
+        );
+    }
+
+    #[test]
     fn strict_optional_versions_can_turn_a_note_into_an_error() {
         let graph = graph(vec![
             plugin("app", "1.0.0", &[("extra", "^2", true)]),

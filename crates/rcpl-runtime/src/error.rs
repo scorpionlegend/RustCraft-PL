@@ -50,6 +50,9 @@ impl fmt::Display for PluginAction {
 /// fields; [`Display`](std::fmt::Display) text is diagnostic and may change.
 /// Adding variants is a semver consideration; the enum is non-exhaustive so
 /// newer minor versions can add them without breaking downstream matches.
+/// Display bounds and escapes externally supplied reason text. The derived
+/// `Debug` output preserves raw fields and paths; do not treat it as sanitized
+/// output for logs that may be exposed to users or external systems.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
@@ -227,11 +230,8 @@ impl fmt::Display for Error {
                 path.display()
             ),
             Self::InvalidDescriptor { path, reason } => {
-                write!(
-                    f,
-                    "invalid plugin descriptor in '{}': {reason}",
-                    path.display()
-                )
+                write!(f, "invalid plugin descriptor in '{}': ", path.display())?;
+                write_diagnostic_text(f, reason, 512)
             }
             Self::MissingEntryPoint { path, entry } => write!(
                 f,
@@ -252,18 +252,25 @@ impl fmt::Display for Error {
                 "plugin {plugin} requires {dependency} to be active first"
             ),
             Self::PolicyRejected { plugin, reason } => {
-                write!(f, "host policy rejected plugin {plugin}: {reason}")
+                write!(f, "host policy rejected plugin {plugin}: ")?;
+                write_diagnostic_text(f, reason, 512)
             }
-            Self::ChecksumRejected { path, reason } => write!(
-                f,
-                "host checksum hook rejected artifact '{}': {reason}",
-                path.display()
-            ),
-            Self::SignatureRejected { path, reason } => write!(
-                f,
-                "host signature hook rejected artifact '{}': {reason}",
-                path.display()
-            ),
+            Self::ChecksumRejected { path, reason } => {
+                write!(
+                    f,
+                    "host checksum hook rejected artifact '{}': ",
+                    path.display()
+                )?;
+                write_diagnostic_text(f, reason, 512)
+            }
+            Self::SignatureRejected { path, reason } => {
+                write!(
+                    f,
+                    "host signature hook rejected artifact '{}': ",
+                    path.display()
+                )?;
+                write_diagnostic_text(f, reason, 512)
+            }
             Self::DuplicatePlugin {
                 id,
                 existing_path,
@@ -288,30 +295,46 @@ impl fmt::Display for Error {
                 stage,
                 code,
                 message,
-            } => write!(
-                f,
-                "plugin {id} failed during {stage} (status {code}): {message}"
-            ),
+            } => {
+                write!(f, "plugin {id} failed during {stage} (status {code}): ")?;
+                write_diagnostic_text(f, message, 512)
+            }
             Self::MetadataChanged { id, path } => write!(
                 f,
                 "plugin {id} at '{}' changed since discovery; rescan before loading",
                 path.display()
             ),
-            Self::Unsupported { message } => f.write_str(message),
+            Self::Unsupported { message } => write_diagnostic_text(f, message, 512),
             Self::InvalidSymbolName { name } => {
-                write!(f, "symbol name {name:?} contains an embedded NUL")
+                f.write_str("symbol name ")?;
+                write_diagnostic_text(f, name, 256)?;
+                f.write_str(" contains an embedded NUL")
             }
             Self::Io {
                 path,
                 kind,
                 message,
-            } => write!(
-                f,
-                "filesystem error at '{}' ({kind:?}): {message}",
-                path.display()
-            ),
+            } => {
+                write!(f, "filesystem error at '{}' ({kind:?}): ", path.display())?;
+                write_diagnostic_text(f, message, 512)
+            }
         }
     }
+}
+
+fn write_diagnostic_text(f: &mut fmt::Formatter<'_>, value: &str, max_chars: usize) -> fmt::Result {
+    use fmt::Write;
+
+    let mut chars = value.chars();
+    for character in chars.by_ref().take(max_chars) {
+        for escaped in character.escape_debug() {
+            f.write_char(escaped)?;
+        }
+    }
+    if chars.next().is_some() {
+        f.write_str("…")?;
+    }
+    Ok(())
 }
 
 impl std::error::Error for Error {
@@ -334,5 +357,24 @@ impl From<LoadError> for Error {
 impl From<DependencyError> for Error {
     fn from(error: DependencyError) -> Self {
         Self::Dependency(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_bounds_and_escapes_policy_reason() {
+        let error = Error::PolicyRejected {
+            plugin: PluginId::new("com.example.test").unwrap(),
+            reason: format!("{}\ncredential-like-detail", "x".repeat(10_000)),
+        };
+        let display = error.to_string();
+
+        assert!(display.len() < 600);
+        assert!(display.ends_with('…'));
+        assert!(!display.contains('\n'));
+        assert!(!display.contains("credential-like-detail"));
     }
 }

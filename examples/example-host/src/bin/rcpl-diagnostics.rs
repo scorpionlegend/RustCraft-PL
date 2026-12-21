@@ -127,6 +127,7 @@ fn run() -> Result<(), String> {
     let shutdown = manager.shutdown_all();
     println!("\n=== Shutdown ===");
     println!("unloaded: {:?}", shutdown.unloaded);
+    println!("still loaded: {:?}", shutdown.retained);
     if let Some(failure) = shutdown.failure {
         return Err(format!(
             "shutdown failed for {}: {}",

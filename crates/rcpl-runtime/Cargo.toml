@@ -18,3 +18,7 @@ rcpl-abi.workspace = true
 rcpl-loader.workspace = true
 rcpl-metadata.workspace = true
 rcpl-dependencies.workspace = true
+
+[[bench]]
+name = "inspection_and_activation"
+harness = false

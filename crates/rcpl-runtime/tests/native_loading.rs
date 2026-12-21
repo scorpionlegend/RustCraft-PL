@@ -758,6 +758,7 @@ fn failed_stop_prevents_unload() {
 
     let shutdown = manager.shutdown_all();
     assert!(shutdown.failure.is_some());
+    assert_eq!(shutdown.retained, [plugin]);
     // Dropping the manager now intentionally leaks this plugin's library and
     // host context rather than unloading code that may still execute.
 }
