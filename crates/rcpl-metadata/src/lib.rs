@@ -31,7 +31,8 @@ mod manifest;
 pub use manifest::{ManifestDependency, ManifestMetadataSource, PluginManifest};
 
 use semver::{Version, VersionReq};
-use std::collections::BTreeSet;
+use std::any::Any;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
@@ -337,12 +338,149 @@ pub struct MetadataSourceContext<'a> {
     pub descriptor_metadata: &'a PluginMetadata,
 }
 
+/// A typed, host-specific metadata value.
+///
+/// This is implemented automatically for types that are `Any + Send + Sync +
+/// Debug + PartialEq`. Hosts normally define a plain struct and let the blanket
+/// implementation apply.
+pub trait MetadataExtension: Any + Send + Sync + fmt::Debug {
+    /// Returns this value as `Any` for typed downcasting.
+    fn as_any(&self) -> &dyn Any;
+
+    /// Compares this value with another type-erased extension.
+    fn equals_extension(&self, other: &dyn Any) -> bool;
+}
+
+impl<T> MetadataExtension for T
+where
+    T: Any + Send + Sync + fmt::Debug + PartialEq,
+{
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn equals_extension(&self, other: &dyn Any) -> bool {
+        other.downcast_ref::<T>() == Some(self)
+    }
+}
+
+/// Namespaced, typed metadata contributed by host-specific sources.
+///
+/// RCPL never interprets extension values. A host defines the namespace and
+/// value type, then reads it from a `PluginRecord` or policy candidate.
+#[derive(Clone, Default)]
+pub struct MetadataExtensions {
+    values: BTreeMap<String, Arc<dyn MetadataExtension>>,
+}
+
+impl MetadataExtensions {
+    /// Creates an empty extension set.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Inserts an extension, returning whether it replaced an existing one.
+    ///
+    /// Namespaces are host-defined; reverse-DNS names such as
+    /// `com.example.priority` are recommended.
+    pub fn insert<T>(&mut self, namespace: impl Into<String>, value: T) -> bool
+    where
+        T: MetadataExtension,
+    {
+        self.values
+            .insert(namespace.into(), Arc::new(value))
+            .is_some()
+    }
+
+    /// Gets a typed extension.
+    pub fn get<T>(&self, namespace: &str) -> Option<&T>
+    where
+        T: Any,
+    {
+        self.values.get(namespace)?.as_any().downcast_ref::<T>()
+    }
+
+    /// Returns whether a namespace exists.
+    pub fn contains(&self, namespace: &str) -> bool {
+        self.values.contains_key(namespace)
+    }
+
+    /// Removes a namespace, returning whether it existed.
+    pub fn remove(&mut self, namespace: &str) -> bool {
+        self.values.remove(namespace).is_some()
+    }
+
+    /// Number of extension values.
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    /// Returns whether no extensions are present.
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    /// Iterates over namespaces in deterministic order.
+    pub fn namespaces(&self) -> impl Iterator<Item = &str> {
+        self.values.keys().map(String::as_str)
+    }
+
+    fn merge_from(
+        &mut self,
+        other: Self,
+        policy: MetadataMergePolicy,
+        source: &str,
+    ) -> Result<(), MetadataError> {
+        for (namespace, incoming) in other.values {
+            match self.values.get(&namespace) {
+                None => {
+                    self.values.insert(namespace, incoming);
+                }
+                Some(existing) if existing.equals_extension(incoming.as_any()) => {}
+                Some(existing) => match policy {
+                    MetadataMergePolicy::AbiAuthoritative => {}
+                    MetadataMergePolicy::SourceAuthoritative => {
+                        self.values.insert(namespace, incoming);
+                    }
+                    MetadataMergePolicy::RequireConsistent => {
+                        return Err(MetadataError::MetadataConflict {
+                            source: source.to_owned(),
+                            field: "extension",
+                            existing_value: format!("{namespace}={existing:?}"),
+                            source_value: format!("{namespace}={incoming:?}"),
+                        });
+                    }
+                },
+            }
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for MetadataExtensions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map().entries(self.values.iter()).finish()
+    }
+}
+
+impl PartialEq for MetadataExtensions {
+    fn eq(&self, other: &Self) -> bool {
+        self.values.len() == other.values.len()
+            && self.values.iter().all(|(namespace, value)| {
+                other
+                    .values
+                    .get(namespace)
+                    .is_some_and(|other_value| value.equals_extension(other_value.as_any()))
+            })
+    }
+}
+
 /// Partial metadata contributed by a sidecar source.
 ///
 /// Identity and version fields are consistency declarations, not overrides.
 /// Authors, capabilities, and dependencies are additive. Scalar fields follow
 /// the resolver's [`MetadataMergePolicy`].
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct MetadataOverlay {
     /// Declared plugin identity. Must match the descriptor when present.
     pub plugin_id: Option<PluginId>,
@@ -362,6 +500,8 @@ pub struct MetadataOverlay {
     pub capabilities: BTreeSet<String>,
     /// Additional dependencies.
     pub dependencies: Vec<DependencySpec>,
+    /// Host-specific typed extensions.
+    pub extensions: MetadataExtensions,
 }
 
 impl MetadataOverlay {
@@ -376,6 +516,7 @@ impl MetadataOverlay {
             && self.homepage.is_none()
             && self.capabilities.is_empty()
             && self.dependencies.is_empty()
+            && self.extensions.is_empty()
     }
 }
 
@@ -440,10 +581,12 @@ pub trait MetadataSource: Send + Sync {
 }
 
 /// Final metadata plus the sources that contributed to it.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedMetadata {
     /// Merged metadata.
     pub metadata: PluginMetadata,
+    /// Host-specific typed extensions.
+    pub extensions: MetadataExtensions,
     /// Names of sources that returned an overlay, in application order.
     pub applied_sources: Vec<String>,
 }
@@ -498,6 +641,7 @@ impl MetadataResolver {
         descriptor_metadata: &PluginMetadata,
     ) -> Result<ResolvedMetadata, MetadataError> {
         let mut metadata = descriptor_metadata.clone();
+        let mut extensions = MetadataExtensions::default();
         let mut applied_sources = Vec::new();
         for source in &self.sources {
             let source_name = source.name().to_owned();
@@ -511,12 +655,19 @@ impl MetadataResolver {
                     message: error.message().to_owned(),
                 })?;
             if let Some(overlay) = overlay {
-                merge_overlay(&mut metadata, overlay, self.merge_policy, &source_name)?;
+                merge_overlay(
+                    &mut metadata,
+                    &mut extensions,
+                    overlay,
+                    self.merge_policy,
+                    &source_name,
+                )?;
                 applied_sources.push(source_name);
             }
         }
         Ok(ResolvedMetadata {
             metadata,
+            extensions,
             applied_sources,
         })
     }
@@ -524,6 +675,7 @@ impl MetadataResolver {
 
 fn merge_overlay(
     metadata: &mut PluginMetadata,
+    extensions: &mut MetadataExtensions,
     overlay: MetadataOverlay,
     policy: MetadataMergePolicy,
     source: &str,
@@ -598,6 +750,7 @@ fn merge_overlay(
             metadata.dependencies.push(dependency);
         }
     }
+    extensions.merge_from(overlay.extensions, policy, source)?;
     Ok(())
 }
 
@@ -1053,6 +1206,64 @@ mod tests {
             }
             other => panic!("expected source error, got {other:?}"),
         }
+    }
+
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    struct HostExtension(&'static str);
+
+    fn extension_overlay(value: &'static str) -> MetadataOverlay {
+        let mut overlay = MetadataOverlay::default();
+        overlay.extensions.insert("host.test", HostExtension(value));
+        overlay
+    }
+
+    #[test]
+    fn extensions_are_typed_and_namespaced() {
+        let mut extensions = MetadataExtensions::default();
+        assert!(!extensions.insert("host.test", HostExtension("one")));
+        assert_eq!(
+            extensions.get::<HostExtension>("host.test"),
+            Some(&HostExtension("one"))
+        );
+        assert!(extensions.contains("host.test"));
+        assert_eq!(extensions.namespaces().collect::<Vec<_>>(), ["host.test"]);
+        assert!(extensions.remove("host.test"));
+        assert!(extensions.is_empty());
+    }
+
+    #[test]
+    fn extension_conflicts_follow_merge_policy() {
+        let base = metadata("a");
+        let resolver = MetadataResolver::new()
+            .with_source(source("first", extension_overlay("one")))
+            .with_source(source("second", extension_overlay("two")));
+        let resolved = resolver.resolve(Path::new("plugin.dll"), &base).unwrap();
+        assert_eq!(
+            resolved.extensions.get::<HostExtension>("host.test"),
+            Some(&HostExtension("one"))
+        );
+
+        let resolver = MetadataResolver::new()
+            .with_merge_policy(MetadataMergePolicy::SourceAuthoritative)
+            .with_source(source("first", extension_overlay("one")))
+            .with_source(source("second", extension_overlay("two")));
+        let resolved = resolver.resolve(Path::new("plugin.dll"), &base).unwrap();
+        assert_eq!(
+            resolved.extensions.get::<HostExtension>("host.test"),
+            Some(&HostExtension("two"))
+        );
+
+        let resolver = MetadataResolver::new()
+            .with_merge_policy(MetadataMergePolicy::RequireConsistent)
+            .with_source(source("first", extension_overlay("one")))
+            .with_source(source("second", extension_overlay("two")));
+        assert!(matches!(
+            resolver.resolve(Path::new("plugin.dll"), &base),
+            Err(MetadataError::MetadataConflict {
+                field: "extension",
+                ..
+            })
+        ));
     }
 
     #[test]

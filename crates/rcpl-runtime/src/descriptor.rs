@@ -6,8 +6,8 @@ use rcpl_abi::{
 };
 use rcpl_loader::DynamicLibrary;
 use rcpl_metadata::{
-    parse_version, parse_version_requirement, DependencySpec, MetadataError, MetadataRequirements,
-    MetadataResolver, PluginId, PluginMetadata,
+    parse_version, parse_version_requirement, DependencySpec, MetadataError, MetadataExtensions,
+    MetadataRequirements, MetadataResolver, PluginId, PluginMetadata,
 };
 use std::ffi::{c_void, CStr};
 use std::mem;
@@ -31,6 +31,7 @@ pub(crate) struct NativePlugin {
     pub(crate) library: DynamicLibrary,
     pub(crate) metadata: PluginMetadata,
     pub(crate) metadata_sources: Vec<String>,
+    pub(crate) extensions: MetadataExtensions,
     pub(crate) abi_version: AbiVersion,
     pub(crate) create: PluginCreateFn,
     pub(crate) start: PluginStartFn,
@@ -79,6 +80,7 @@ impl NativePlugin {
             library,
             metadata: validated.metadata,
             metadata_sources: validated.metadata_sources,
+            extensions: validated.extensions,
             abi_version: validated.abi_version,
             create: validated.create,
             start: validated.start,
@@ -97,6 +99,7 @@ struct ValidatedDescriptor {
     abi_version: AbiVersion,
     metadata: PluginMetadata,
     metadata_sources: Vec<String>,
+    extensions: MetadataExtensions,
     create: PluginCreateFn,
     start: PluginStartFn,
     stop: PluginStopFn,
@@ -298,6 +301,7 @@ unsafe fn validate_descriptor(
         })?;
     let metadata = resolved.metadata;
     let metadata_sources = resolved.applied_sources;
+    let extensions = resolved.extensions;
 
     requirements
         .validate(&metadata)
@@ -327,6 +331,7 @@ unsafe fn validate_descriptor(
         abi_version: descriptor.abi_version,
         metadata,
         metadata_sources,
+        extensions,
         create,
         start,
         stop,

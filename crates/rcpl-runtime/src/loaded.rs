@@ -47,6 +47,7 @@ impl LoadedPlugin {
             library,
             metadata,
             metadata_sources: _,
+            extensions: _,
             abi_version: _,
             create,
             start,

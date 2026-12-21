@@ -10,8 +10,8 @@ use rcpl_abi::AbiVersion;
 use rcpl_dependencies::{DependencyError, DependencyGraph, ResolutionOptions};
 use rcpl_loader::is_library_file;
 use rcpl_metadata::{
-    MetadataMergePolicy, MetadataRequirements, MetadataResolver, MetadataSource, PluginId,
-    PluginMetadata,
+    MetadataExtensions, MetadataMergePolicy, MetadataRequirements, MetadataResolver,
+    MetadataSource, PluginId, PluginMetadata,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
@@ -143,6 +143,7 @@ impl PluginManagerBuilder {
 pub struct PluginRecord {
     metadata: PluginMetadata,
     metadata_sources: Vec<String>,
+    extensions: MetadataExtensions,
     path: PathBuf,
     abi_version: AbiVersion,
     state: PluginState,
@@ -158,6 +159,11 @@ impl PluginRecord {
     /// Metadata sources that contributed during discovery.
     pub fn metadata_sources(&self) -> &[String] {
         &self.metadata_sources
+    }
+
+    /// Host-specific typed metadata extensions.
+    pub fn extensions(&self) -> &MetadataExtensions {
+        &self.extensions
     }
 
     /// Native library path.
@@ -489,6 +495,7 @@ impl PluginManager {
         )?;
         let metadata = native.metadata.clone();
         let metadata_sources = native.metadata_sources.clone();
+        let extensions = native.extensions.clone();
         let abi_version = native.abi_version;
         let path = native.path().to_path_buf();
         drop(native);
@@ -510,6 +517,7 @@ impl PluginManager {
             PluginRecord {
                 metadata,
                 metadata_sources,
+                extensions,
                 path: path.clone(),
                 abi_version,
                 state: PluginState::Discovered,
@@ -569,7 +577,7 @@ impl PluginManager {
     /// plugin and does not start dependencies; use [`Self::start`] or
     /// [`Self::activate`] for that.
     pub fn load(&mut self, id: &PluginId) -> Result<(), Error> {
-        let (path, expected_metadata, abi_version, enabled) = {
+        let (path, expected_metadata, expected_extensions, abi_version, enabled) = {
             let record = self
                 .records
                 .get(id)
@@ -577,6 +585,7 @@ impl PluginManager {
             (
                 record.path.clone(),
                 record.metadata.clone(),
+                record.extensions.clone(),
                 record.abi_version,
                 record.enabled,
             )
@@ -588,7 +597,13 @@ impl PluginManager {
             return Ok(());
         }
 
-        if let Err(error) = self.authorize(id, &expected_metadata, &path, abi_version) {
+        if let Err(error) = self.authorize(
+            id,
+            &expected_metadata,
+            &path,
+            abi_version,
+            expected_extensions.clone(),
+        ) {
             self.record_failure(id, FailureStage::Validation, error.to_string());
             return Err(error);
         }
@@ -611,7 +626,7 @@ impl PluginManager {
                 return Err(error);
             }
         };
-        if native.metadata != expected_metadata {
+        if native.metadata != expected_metadata || native.extensions != expected_extensions {
             let error = Error::MetadataChanged {
                 id: id.clone(),
                 path: path.clone(),
@@ -1013,12 +1028,14 @@ impl PluginManager {
         metadata: &PluginMetadata,
         path: &Path,
         abi_version: AbiVersion,
+        extensions: MetadataExtensions,
     ) -> Result<(), Error> {
         self.policy
             .check(PluginCandidate {
                 metadata,
                 path,
                 abi_version,
+                extensions,
             })
             .map_err(|error| Error::PolicyRejected {
                 plugin: id.clone(),
@@ -1240,6 +1257,7 @@ mod tests {
                 enabled: true,
                 metadata,
                 metadata_sources: Vec::new(),
+                extensions: MetadataExtensions::default(),
             },
         );
     }

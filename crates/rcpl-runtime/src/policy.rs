@@ -1,20 +1,23 @@
 use rcpl_abi::AbiVersion;
-use rcpl_metadata::PluginMetadata;
+use rcpl_metadata::{MetadataExtensions, PluginMetadata};
 use std::fmt;
 use std::path::Path;
 
 /// Metadata presented to a host policy before a plugin is loaded.
 ///
 /// Borrowed values are valid only for the duration of the policy call; copy
-/// anything the host retains.
-#[derive(Clone, Copy, Debug)]
+/// anything the host retains. Host-specific extensions are cloned into the
+/// candidate and can be inspected by namespace and type.
+#[derive(Clone, Debug)]
 pub struct PluginCandidate<'a> {
-    /// Owned metadata copied from the plugin descriptor.
+    /// Owned metadata copied from the plugin descriptor and metadata sources.
     pub metadata: &'a PluginMetadata,
     /// Native library path.
     pub path: &'a Path,
     /// ABI version the plugin was built against.
     pub abi_version: AbiVersion,
+    /// Host-specific metadata extensions.
+    pub extensions: MetadataExtensions,
 }
 
 /// Host-controlled authorization hook.

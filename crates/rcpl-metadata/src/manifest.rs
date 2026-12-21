@@ -7,6 +7,7 @@ use crate::{
     parse_version, DependencySpec, MetadataError, MetadataOverlay, MetadataSource,
     MetadataSourceContext, MetadataSourceError, PluginId,
 };
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -48,6 +49,10 @@ pub struct PluginManifest {
     pub capabilities: Vec<String>,
     /// Additional dependencies.
     pub dependencies: Vec<ManifestDependency>,
+    /// Host-specific string extensions.
+    ///
+    /// Use a namespaced key and parse the value with the host's own schema.
+    pub extensions: BTreeMap<String, String>,
 }
 
 impl PluginManifest {
@@ -88,6 +93,9 @@ impl PluginManifest {
                 &dependency.requirement,
                 dependency.optional,
             )?);
+        }
+        for (namespace, value) in &self.extensions {
+            overlay.extensions.insert(namespace.clone(), value.clone());
         }
         Ok(overlay)
     }
@@ -274,6 +282,7 @@ version = "1.2.3"
 description = "from toml"
 authors = ["A"]
 capabilities = ["net"]
+extensions = { "example.flag" = "yes" }
 
 [[dependencies]]
 id = "base"
@@ -296,6 +305,13 @@ optional = true
             .unwrap()
             .unwrap();
         assert!(overlay.capabilities.contains("net"));
+        assert_eq!(
+            overlay
+                .extensions
+                .get::<String>("example.flag")
+                .map(String::as_str),
+            Some("yes")
+        );
         let _ = fs::remove_dir_all(directory);
     }
 
@@ -308,6 +324,7 @@ optional = true
             "description": "from json",
             "authors": ["A"],
             "capabilities": ["net"],
+            "extensions": { "example.flag": "yes" },
             "dependencies": [
                 { "id": "base", "requirement": "^1", "optional": true }
             ]
@@ -328,6 +345,13 @@ optional = true
             .unwrap()
             .unwrap();
         assert!(overlay.capabilities.contains("net"));
+        assert_eq!(
+            overlay
+                .extensions
+                .get::<String>("example.flag")
+                .map(String::as_str),
+            Some("yes")
+        );
         let _ = fs::remove_dir_all(directory);
     }
 

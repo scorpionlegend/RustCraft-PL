@@ -138,7 +138,7 @@ impl AllOfPolicy {
 impl PluginPolicy for AllOfPolicy {
     fn check(&self, candidate: PluginCandidate<'_>) -> Result<(), PolicyError> {
         for policy in &self.policies {
-            policy.check(candidate)?;
+            policy.check(candidate.clone())?;
         }
         Ok(())
     }
@@ -147,7 +147,7 @@ impl PluginPolicy for AllOfPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rcpl_runtime::{parse_version, PluginId, PluginMetadata, ABI_VERSION};
+    use rcpl_runtime::{parse_version, MetadataExtensions, PluginId, PluginMetadata, ABI_VERSION};
     use std::path::Path;
 
     fn metadata(capabilities: &[&str], authors: &[&str]) -> PluginMetadata {
@@ -168,6 +168,7 @@ mod tests {
             metadata,
             path,
             abi_version: ABI_VERSION,
+            extensions: MetadataExtensions::default(),
         }
     }
 

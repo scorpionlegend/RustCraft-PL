@@ -38,6 +38,11 @@ impl HostServices for CapturingHost {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TestHostExtension {
+    value: u32,
+}
+
 struct SidecarTestSource;
 
 impl MetadataSource for SidecarTestSource {
@@ -53,6 +58,9 @@ impl MetadataSource for SidecarTestSource {
         assert!(context.library_path.is_file());
         let mut overlay = MetadataOverlay::default();
         overlay.capabilities.insert("test.sidecar".to_owned());
+        overlay
+            .extensions
+            .insert("test.host", TestHostExtension { value: 42 });
         Ok(Some(overlay))
     }
 }
@@ -220,6 +228,13 @@ fn metadata_sources_augment_descriptor_metadata() {
     let record = manager.plugin(&plugin).unwrap();
     assert!(record.metadata().has_capability("test.sidecar"));
     assert_eq!(record.metadata_sources(), ["test-sidecar"]);
+    assert_eq!(
+        record
+            .extensions()
+            .get::<TestHostExtension>("test.host")
+            .map(|extension| extension.value),
+        Some(42)
+    );
 
     manager.load(&plugin).unwrap();
     manager.start(&plugin).unwrap();

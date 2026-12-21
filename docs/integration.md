@@ -177,6 +177,9 @@ authors = ["Example Publisher"]
 license = "MIT"
 capabilities = ["example.manifest"]
 
+[extensions]
+"com.example.priority" = "high"
+
 [[dependencies]]
 id = "com.example.base"
 requirement = "^0.1"
@@ -193,6 +196,7 @@ JSON manifest:
   "authors": ["Example Publisher"],
   "license": "MIT",
   "capabilities": ["example.manifest"],
+  "extensions": { "com.example.priority": "high" },
   "dependencies": [
     { "id": "com.example.base", "requirement": "^0.1", "optional": true }
   ]
@@ -203,6 +207,52 @@ All fields are optional. Unknown fields are ignored so a host can extend the
 sidecar without breaking the generic adapter. Identity and version values, when
 present, must agree with the ABI descriptor. The `id` field is optional; a
 manifest that only adds capabilities or authors can omit it.
+
+### Host-specific typed extensions
+
+Host-specific data lives in `MetadataExtensions`, not in `PluginMetadata` or
+`rcpl-abi`. Define your own type in the host:
+
+```rust
+#[derive(Clone, Debug, PartialEq)]
+struct HostPriority(u8);
+
+// In a MetadataSource:
+let mut overlay = MetadataOverlay::default();
+overlay
+    .extensions
+    .insert("com.example.priority", HostPriority(10));
+
+// In host policy or application code:
+if let Some(priority) = candidate
+    .extensions
+    .get::<HostPriority>("com.example.priority")
+{
+    println!("plugin priority: {}", priority.0);
+}
+```
+
+`MetadataExtension` is implemented automatically for types that are
+`Any + Send + Sync + Debug + PartialEq`. Namespaces are host-defined;
+reverse-DNS names are recommended. The same namespace from multiple sources is
+merged using the configured `MetadataMergePolicy`.
+
+Registered plugins expose extensions through `PluginRecord::extensions()`.
+Policy checks receive them in `PluginCandidate::extensions`.
+
+Manifest adapters expose a string extension map:
+
+```toml
+[extensions]
+"com.example.priority" = "high"
+```
+
+```json
+{ "extensions": { "com.example.priority": "high" } }
+```
+
+Parse string values with your own schema. Unknown top-level manifest fields are
+still ignored, which keeps the adapter forward-compatible.
 
 ## 5. Apply an application policy
 
@@ -226,7 +276,7 @@ impl PluginPolicy for AllowListedCapabilities {
 Then add `.policy(Arc::new(AllowListedCapabilities))`.
 
 The policy runs before a library is loaded for use. It receives owned metadata,
-the canonical path, and the ABI version.
+the canonical path, the ABI version, and host-specific metadata extensions.
 
 `examples/example-host/src/policies.rs` contains runnable examples for:
 
