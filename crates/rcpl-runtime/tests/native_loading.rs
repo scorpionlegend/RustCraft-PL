@@ -3,9 +3,10 @@
 
 use rcpl_runtime::{
     ActivationOptions, CorrelationId, DiscoveryPathResult, Error, FailureStage, HostServices,
-    LogLevel, MetadataOverlay, MetadataSource, MetadataSourceContext, MetadataSourceError,
-    PluginAction, PluginArtifact, PluginCandidate, PluginEvent, PluginEventKind, PluginId,
-    PluginManager, PluginPolicy, PluginState, PolicyError, RecoveryOutcome,
+    InspectionCacheConfig, LogLevel, MetadataOverlay, MetadataSource, MetadataSourceContext,
+    MetadataSourceError, PluginAction, PluginArtifact, PluginCandidate, PluginEvent,
+    PluginEventKind, PluginId, PluginManager, PluginPolicy, PluginState, PolicyError,
+    RecoveryOutcome,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -325,6 +326,56 @@ fn healthy_plugin_runs_through_full_lifecycle() {
     for (index, group) in groups.iter().enumerate() {
         assert!(!groups[..index].contains(group));
     }
+}
+
+#[test]
+fn inspection_cache_reuses_successful_inspection() {
+    let mut manager = PluginManager::builder()
+        .inspection_cache(InspectionCacheConfig::new(8))
+        .build();
+    let first = manager.register_library(&fixtures().healthy).unwrap();
+    let second = manager.register_library(&fixtures().healthy).unwrap();
+    assert_eq!(first, second);
+
+    let stats = manager.inspection_cache_stats().unwrap();
+    assert_eq!(stats.hits, 1);
+    assert_eq!(stats.misses, 1);
+    assert_eq!(stats.entries, 1);
+    assert_eq!(stats.capacity, 8);
+
+    manager.clear_inspection_cache();
+    let stats = manager.inspection_cache_stats().unwrap();
+    assert_eq!(stats.entries, 0);
+    assert_eq!(stats.hits, 1);
+}
+
+#[test]
+fn inspection_cache_evicts_least_recently_used_entry() {
+    let mut manager = PluginManager::builder()
+        .inspection_cache(InspectionCacheConfig::new(1))
+        .build();
+    manager.register_library(&fixtures().healthy).unwrap();
+    manager.register_library(&fixtures().dependent).unwrap();
+    manager.register_library(&fixtures().healthy).unwrap();
+
+    let stats = manager.inspection_cache_stats().unwrap();
+    assert_eq!(stats.capacity, 1);
+    assert_eq!(stats.entries, 1);
+    assert_eq!(stats.misses, 3);
+    assert_eq!(stats.hits, 0);
+}
+
+#[test]
+fn inspection_cache_is_bypassed_with_metadata_sources() {
+    let mut manager = PluginManager::builder()
+        .inspection_cache(InspectionCacheConfig::new(8))
+        .metadata_source(Arc::new(SidecarTestSource))
+        .build();
+    manager.register_library(&fixtures().healthy).unwrap();
+    let stats = manager.inspection_cache_stats().unwrap();
+    assert_eq!(stats.hits, 0);
+    assert_eq!(stats.misses, 0);
+    assert_eq!(stats.entries, 0);
 }
 
 #[test]

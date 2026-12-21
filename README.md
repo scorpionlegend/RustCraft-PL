@@ -26,6 +26,7 @@ code. Any Rust application can embed it.
   kinds, plugin context, and optional sequence correlation IDs.
 - Per-path discovery diagnostics for registered, already-registered, rejected,
   and scan-failed paths.
+- Optional bounded inspection caching keyed by canonical path and file identity.
 - Dependency validation, semantic-version checks, optional dependencies,
   deterministic ordering, and cycle detection.
 - Batch activation with optional best-effort rollback and safe failure recovery.

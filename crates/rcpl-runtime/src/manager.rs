@@ -5,13 +5,16 @@ use crate::{
         CorrelationId, HostRuntime, HostServices, NoopHostServices, PluginContext, PluginEvent,
         PluginEventKind,
     },
+    inspection_cache::{
+        InspectionCache, InspectionCacheConfig, InspectionCacheStats, InspectionSnapshot,
+    },
     loaded::LoadedPlugin,
     policy::{AllowAllPolicy, PluginArtifact, PluginCandidate, PluginPolicy},
     state::{FailureStage, PluginState},
 };
 use rcpl_abi::AbiVersion;
 use rcpl_dependencies::{DependencyError, DependencyGraph, ResolutionOptions};
-use rcpl_loader::is_library_file;
+use rcpl_loader::{file_identity, is_library_file};
 use rcpl_metadata::{
     MetadataExtensions, MetadataMergePolicy, MetadataOrigin, MetadataRequirements,
     MetadataResolver, MetadataSource, PluginId, PluginMetadata,
@@ -36,6 +39,11 @@ pub struct ManagerConfig {
     pub metadata_requirements: MetadataRequirements,
     /// Options for dependency resolution.
     pub resolution_options: ResolutionOptions,
+    /// Optional successful-inspection cache.
+    ///
+    /// The cache is bypassed when metadata sources are configured because
+    /// sidecar changes are outside the library file identity.
+    pub inspection_cache: Option<InspectionCacheConfig>,
 }
 
 /// Builder for [`PluginManager`].
@@ -137,8 +145,15 @@ impl PluginManagerBuilder {
         self
     }
 
+    /// Enables and configures the successful-inspection cache.
+    pub fn inspection_cache(mut self, config: InspectionCacheConfig) -> Self {
+        self.config.inspection_cache = (config.capacity > 0).then_some(config);
+        self
+    }
+
     /// Builds the manager.
     pub fn build(self) -> PluginManager {
+        let inspection_cache = self.config.inspection_cache.map(InspectionCache::new);
         PluginManager {
             config: self.config,
             records: BTreeMap::new(),
@@ -146,6 +161,7 @@ impl PluginManagerBuilder {
             host_runtime: HostRuntime::new(self.services),
             policy: self.policy,
             metadata_resolver: self.metadata_resolver,
+            inspection_cache,
             next_correlation_id: 1,
         }
     }
@@ -420,6 +436,7 @@ pub struct PluginManager {
     host_runtime: Arc<HostRuntime>,
     policy: Arc<dyn PluginPolicy>,
     metadata_resolver: MetadataResolver,
+    inspection_cache: Option<InspectionCache>,
     next_correlation_id: u64,
 }
 
@@ -480,6 +497,18 @@ impl PluginManager {
     /// Iterates over loaded plugin identifiers.
     pub fn loaded_ids(&self) -> impl Iterator<Item = &PluginId> {
         self.loaded.keys()
+    }
+
+    /// Returns inspection cache counters when the cache is configured.
+    pub fn inspection_cache_stats(&self) -> Option<InspectionCacheStats> {
+        self.inspection_cache.as_ref().map(InspectionCache::stats)
+    }
+
+    /// Clears cached inspections without resetting hit/miss counters.
+    pub fn clear_inspection_cache(&mut self) {
+        if let Some(cache) = &mut self.inspection_cache {
+            cache.clear();
+        }
     }
 
     /// Resolves an application-defined symbol from a loaded plugin.
@@ -588,39 +617,84 @@ impl PluginManager {
     /// Re-registering the same plugin from the same canonical path is
     /// idempotent. A second path claiming an existing identifier is rejected.
     pub fn register_library(&mut self, path: impl AsRef<Path>) -> Result<PluginId, Error> {
-        self.verify_artifact(path.as_ref())?;
-        let native = NativePlugin::open(
-            path.as_ref(),
-            &self.config.metadata_requirements,
-            &self.metadata_resolver,
-        )?;
-        let metadata = native.metadata.clone();
-        let metadata_sources = native.metadata_sources.clone();
-        let extensions = native.extensions.clone();
-        let abi_version = native.abi_version;
-        let path = native.path().to_path_buf();
-        drop(native);
+        let path = self.verify_artifact(path.as_ref())?;
+        let cache_eligible = self.inspection_cache.is_some()
+            && self.metadata_resolver.source_names().next().is_none();
 
-        if let Some(existing) = self.records.get(&metadata.id) {
+        if cache_eligible {
+            let identity = file_identity(&path).map_err(|error| Error::Io {
+                path: path.clone(),
+                kind: error.kind(),
+                message: error.to_string(),
+            })?;
+            if let Some(snapshot) = self
+                .inspection_cache
+                .as_mut()
+                .expect("cache eligibility checked")
+                .get(&path, identity)
+            {
+                return self.register_snapshot(path, snapshot);
+            }
+
+            let native = NativePlugin::open(
+                &path,
+                &self.config.metadata_requirements,
+                &self.metadata_resolver,
+            )?;
+            let snapshot = InspectionSnapshot {
+                metadata: native.metadata.clone(),
+                metadata_sources: native.metadata_sources.clone(),
+                extensions: native.extensions.clone(),
+                abi_version: native.abi_version,
+            };
+            self.inspection_cache
+                .as_mut()
+                .expect("cache eligibility checked")
+                .insert(path.clone(), identity, snapshot.clone());
+            drop(native);
+            self.register_snapshot(path, snapshot)
+        } else {
+            let native = NativePlugin::open(
+                &path,
+                &self.config.metadata_requirements,
+                &self.metadata_resolver,
+            )?;
+            let snapshot = InspectionSnapshot {
+                metadata: native.metadata.clone(),
+                metadata_sources: native.metadata_sources.clone(),
+                extensions: native.extensions.clone(),
+                abi_version: native.abi_version,
+            };
+            drop(native);
+            self.register_snapshot(path, snapshot)
+        }
+    }
+
+    fn register_snapshot(
+        &mut self,
+        path: PathBuf,
+        snapshot: InspectionSnapshot,
+    ) -> Result<PluginId, Error> {
+        if let Some(existing) = self.records.get(&snapshot.metadata.id) {
             if existing.path == path {
-                return Ok(metadata.id);
+                return Ok(snapshot.metadata.id);
             }
             return Err(Error::DuplicatePlugin {
-                id: metadata.id,
+                id: snapshot.metadata.id,
                 existing_path: existing.path.clone(),
                 incoming_path: path,
             });
         }
 
-        let id = metadata.id.clone();
+        let id = snapshot.metadata.id.clone();
         self.records.insert(
             id.clone(),
             PluginRecord {
-                metadata,
-                metadata_sources,
-                extensions,
-                path: path.clone(),
-                abi_version,
+                metadata: snapshot.metadata,
+                metadata_sources: snapshot.metadata_sources,
+                extensions: snapshot.extensions,
+                path,
+                abi_version: snapshot.abi_version,
                 state: PluginState::Discovered,
                 enabled: true,
             },
@@ -1157,7 +1231,7 @@ impl PluginManager {
         .map_err(Error::Dependency)
     }
 
-    fn verify_artifact(&self, path: &Path) -> Result<(), Error> {
+    fn verify_artifact(&self, path: &Path) -> Result<PathBuf, Error> {
         let canonical = fs::canonicalize(path).map_err(|error| Error::Io {
             path: path.to_path_buf(),
             kind: error.kind(),
@@ -1173,10 +1247,10 @@ impl PluginManager {
         self.policy
             .check_signature(&artifact)
             .map_err(|error| Error::SignatureRejected {
-                path: canonical,
+                path: canonical.clone(),
                 reason: error.message().to_owned(),
             })?;
-        Ok(())
+        Ok(canonical)
     }
 
     fn authorize(

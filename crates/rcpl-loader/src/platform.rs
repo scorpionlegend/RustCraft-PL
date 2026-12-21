@@ -1,5 +1,6 @@
 use std::ffi::{c_void, CStr};
 use std::fmt;
+use std::io;
 use std::path::Path;
 
 /// Returns the native library extension without a leading dot.
@@ -77,6 +78,13 @@ impl Drop for PlatformLibrary {
     }
 }
 
+pub(crate) fn platform_file_identity(
+    path: &Path,
+    metadata: &std::fs::Metadata,
+) -> io::Result<(u64, u64)> {
+    imp::platform_file_identity(path, metadata)
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use super::*;
@@ -96,6 +104,45 @@ mod imp {
         fn get_proc_address(module: *mut c_void, name: *const i8) -> *mut c_void;
         #[link_name = "FreeLibrary"]
         fn free_library(module: *mut c_void) -> i32;
+        #[link_name = "GetFileInformationByHandle"]
+        fn get_file_information_by_handle(
+            file: *mut c_void,
+            information: *mut ByHandleFileInformation,
+        ) -> i32;
+    }
+
+    #[repr(C)]
+    struct ByHandleFileInformation {
+        _file_attributes: u32,
+        _creation_time: [u32; 2],
+        _last_access_time: [u32; 2],
+        _last_write_time: [u32; 2],
+        volume_serial_number: u32,
+        _file_size_high: u32,
+        _file_size_low: u32,
+        _number_of_links: u32,
+        file_index_high: u32,
+        file_index_low: u32,
+    }
+
+    pub(crate) fn platform_file_identity(
+        path: &Path,
+        _metadata: &std::fs::Metadata,
+    ) -> io::Result<(u64, u64)> {
+        use std::os::windows::io::AsRawHandle;
+
+        let file = std::fs::File::open(path)?;
+        // SAFETY: the structure contains only integer fields and zero is valid.
+        let mut information: ByHandleFileInformation = unsafe { std::mem::zeroed() };
+        // SAFETY: the file handle is live and `information` is writable.
+        let result =
+            unsafe { get_file_information_by_handle(file.as_raw_handle(), &mut information) };
+        if result == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let file_index =
+            ((information.file_index_high as u64) << 32) | information.file_index_low as u64;
+        Ok((information.volume_serial_number as u64, file_index))
     }
 
     pub(crate) fn platform_open(path: &Path) -> Result<*mut c_void, String> {
@@ -236,5 +283,13 @@ mod imp {
                 dlclose(handle);
             }
         }
+    }
+
+    pub(crate) fn platform_file_identity(
+        _path: &Path,
+        metadata: &std::fs::Metadata,
+    ) -> std::io::Result<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        Ok((metadata.dev(), metadata.ino()))
     }
 }

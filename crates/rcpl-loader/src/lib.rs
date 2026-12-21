@@ -25,10 +25,50 @@ use std::ffi::{c_void, CStr};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 mod platform;
 
 pub use platform::{is_library_file, library_extension, library_file_name, library_prefix};
+
+/// Stable identity of a file on disk.
+///
+/// The identity combines the operating system's file identifier with file
+/// length and modification time. Replacing or editing a file normally changes
+/// it. It is intended for cache invalidation, not security decisions.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct FileIdentity {
+    platform: (u64, u64),
+    len: u64,
+    modified_nanos: Option<u128>,
+}
+
+impl FileIdentity {
+    fn new(platform: (u64, u64), metadata: &fs::Metadata) -> Self {
+        let modified_nanos = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_nanos());
+        Self {
+            platform,
+            len: metadata.len(),
+            modified_nanos,
+        }
+    }
+}
+
+/// Returns a file identity for cache invalidation.
+///
+/// The path is read at call time. On Windows the identity uses the volume
+/// serial number and file index from the file handle; on Unix it uses the
+/// device and inode numbers.
+pub fn file_identity(path: impl AsRef<Path>) -> std::io::Result<FileIdentity> {
+    let path = path.as_ref();
+    let metadata = fs::metadata(path)?;
+    let platform = platform::platform_file_identity(path, &metadata)?;
+    Ok(FileIdentity::new(platform, &metadata))
+}
 
 /// A loaded native library.
 ///
@@ -193,6 +233,29 @@ mod tests {
     fn unrelated_files_are_not_libraries() {
         assert!(!is_library_file(Path::new("README.md")));
         assert!(!is_library_file(Path::new("plugin.txt")));
+    }
+
+    #[test]
+    fn file_identity_is_stable_and_changes_with_content() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let directory = std::env::temp_dir().join(format!(
+            "rcpl-loader-identity-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("artifact.bin");
+        fs::write(&path, b"one").unwrap();
+        let first = file_identity(&path).unwrap();
+        let second = file_identity(&path).unwrap();
+        assert_eq!(first, second);
+
+        fs::write(&path, b"a different length").unwrap();
+        let third = file_identity(&path).unwrap();
+        assert_ne!(first, third);
+        let _ = fs::remove_dir_all(directory);
     }
 
     #[test]

@@ -60,7 +60,8 @@ implementations must be thread-safe.
 
 ```rust
 use rcpl_runtime::{
-    ManagerConfig, MetadataRequirements, PluginManager, ResolutionOptions,
+    InspectionCacheConfig, ManagerConfig, MetadataRequirements, PluginManager,
+    ResolutionOptions,
 };
 use std::sync::Arc;
 
@@ -77,12 +78,38 @@ let mut manager = PluginManager::builder()
     .recursive_discovery(true)
     .metadata_requirements(requirements)
     .resolution_options(ResolutionOptions::default())
+    .inspection_cache(InspectionCacheConfig::new(128))
     .host_services(Arc::new(MyHost))
     .build();
 ```
 
 `ManagerConfig` can also be constructed directly and passed to
 `PluginManager::new`.
+
+### Optional inspection cache
+
+`inspection_cache` enables a bounded LRU cache of successful descriptor
+inspections. Entries are keyed by the canonical library path plus a file
+identity containing the operating system's file identifier, file length, and
+modification time. Replaced or edited libraries are therefore re-inspected.
+
+The cache is intentionally limited:
+
+- Only successful inspections are cached.
+- It does not cache entry-point function pointers; loading always reopens and
+  revalidates the library.
+- It is bypassed when metadata sources are configured, because sidecar files
+  are outside the library file identity and could change without invalidating
+  the entry.
+- It is an optimization, not a trust or integrity boundary. Checksum and
+  signature hooks still run before cache lookup.
+
+```rust
+if let Some(stats) = manager.inspection_cache_stats() {
+    println!("cache: {} hits, {} misses, {}/{} entries", stats.hits, stats.misses, stats.entries, stats.capacity);
+}
+manager.clear_inspection_cache();
+```
 
 ## 4. Add metadata sources
 

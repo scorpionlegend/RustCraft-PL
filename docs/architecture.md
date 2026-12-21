@@ -74,6 +74,9 @@ the generic extension store.
 - `DiscoveryReport::path_summaries` records a structured outcome for every
   candidate and directory error: registered, already registered, rejected, or
   scan failed. Summaries are sorted by path for deterministic diagnostics.
+- An optional bounded inspection cache can reuse successful descriptor results,
+  keyed by canonical path and file identity. It is bypassed when metadata sources
+  are configured and never caches entry-point pointers.
 - Registration records owned metadata and unloads the inspection copy of the
   library. Loading happens later.
 

@@ -88,10 +88,6 @@ impl NativePlugin {
             destroy: validated.destroy,
         })
     }
-
-    pub(crate) fn path(&self) -> &Path {
-        self.library.path()
-    }
 }
 
 #[derive(Debug)]

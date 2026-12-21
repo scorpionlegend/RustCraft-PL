@@ -41,6 +41,7 @@
 mod descriptor;
 mod error;
 mod host;
+mod inspection_cache;
 mod loaded;
 mod manager;
 mod policy;
@@ -51,6 +52,7 @@ pub use host::{
     CorrelationId, HostServiceError, HostServices, LogLevel, NoopHostServices, PluginContext,
     PluginEvent, PluginEventFailure, PluginEventKind,
 };
+pub use inspection_cache::{InspectionCacheConfig, InspectionCacheStats};
 pub use manager::{
     ActivationOptions, ActivationReport, DiscoveryFailure, DiscoveryPathResult,
     DiscoveryPathSummary, DiscoveryReport, ManagerConfig, PluginFailure, PluginManager,
