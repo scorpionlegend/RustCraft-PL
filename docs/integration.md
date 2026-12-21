@@ -4,6 +4,8 @@ RCPL is designed to be embedded. A host supplies its own plugin policy,
 services, metadata requirements, discovery paths, and user experience.
 
 For a minimal step-by-step host, start with [the tutorial](tutorial.md).
+For host-specific logging and event routing patterns, see
+[Log and event routing](logging-events.md).
 
 ## 1. Add the dependency
 

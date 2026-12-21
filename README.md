@@ -123,6 +123,9 @@ cargo run -p example-host
 cargo run -p example-host --bin rcpl-diagnostics
 ```
 
+See [Log and event routing](docs/logging-events.md) for GUI, CLI, and service
+host callback patterns.
+
 The runtime integration tests build real `cdylib` fixtures and exercise
 successful loading, multiple plugins, dependency order, initialization failure,
 ABI mismatch, missing descriptor symbols, invalid libraries, host policy,
