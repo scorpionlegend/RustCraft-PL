@@ -50,6 +50,9 @@ pub use string::{
 };
 pub use version::{check_abi_compatibility, AbiCompatibility, AbiVersion};
 
+#[cfg(test)]
+mod layout_tests;
+
 /// The ABI version implemented by this crate.
 pub const ABI_VERSION: AbiVersion = AbiVersion::new(1, 0, 0);
 

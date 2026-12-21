@@ -42,3 +42,10 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: Run full workspace and native integration tests
         run: cargo test --workspace --all-features
+      - name: Compile 32-bit ABI layout checks
+        if: matrix.os == 'Linux' && matrix.arch == 'x86_64'
+        run: |
+          rustup target add i686-unknown-linux-gnu
+          sudo apt-get update
+          sudo apt-get install -y gcc-multilib
+          cargo test -p rcpl-abi --target i686-unknown-linux-gnu

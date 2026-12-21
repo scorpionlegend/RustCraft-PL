@@ -5,6 +5,10 @@ Rust definitions live in `rcpl-abi`.
 
 The current ABI version is **1.0.0**.
 
+The ABI crate has layout conformance tests for both 32-bit and 64-bit pointer
+widths. CI executes the 64-bit tests on its native platform matrix and runs the
+32-bit ABI tests on an i686 Linux target.
+
 ## Principles
 
 - The ABI carries only the plugin contract. Application metadata formats,
