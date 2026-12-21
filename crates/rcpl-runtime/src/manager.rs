@@ -10,8 +10,8 @@ use rcpl_abi::AbiVersion;
 use rcpl_dependencies::{DependencyError, DependencyGraph, ResolutionOptions};
 use rcpl_loader::is_library_file;
 use rcpl_metadata::{
-    MetadataExtensions, MetadataMergePolicy, MetadataRequirements, MetadataResolver,
-    MetadataSource, PluginId, PluginMetadata,
+    MetadataExtensions, MetadataMergePolicy, MetadataOrigin, MetadataRequirements,
+    MetadataResolver, MetadataSource, PluginId, PluginMetadata,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
@@ -122,6 +122,15 @@ impl PluginManagerBuilder {
     /// Sets the scalar merge policy used by metadata sources.
     pub fn metadata_merge_policy(mut self, policy: MetadataMergePolicy) -> Self {
         self.metadata_resolver = self.metadata_resolver.with_merge_policy(policy);
+        self
+    }
+
+    /// Sets metadata origin precedence, highest priority first.
+    pub fn metadata_origin_priority(
+        mut self,
+        priority: impl IntoIterator<Item = MetadataOrigin>,
+    ) -> Self {
+        self.metadata_resolver = self.metadata_resolver.with_origin_priority(priority);
         self
     }
 

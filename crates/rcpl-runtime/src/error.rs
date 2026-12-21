@@ -80,12 +80,12 @@ pub enum Error {
         /// Entry point field name.
         entry: &'static str,
     },
-    /// Metadata in the descriptor was invalid.
+    /// Metadata in the descriptor or a host metadata source was invalid.
     InvalidMetadata {
         /// Library path.
         path: PathBuf,
         /// Metadata failure.
-        source: MetadataError,
+        source: Box<MetadataError>,
     },
     /// Dependency resolution or validation failed.
     Dependency(DependencyError),
@@ -295,7 +295,7 @@ impl std::error::Error for Error {
         match self {
             Self::Loader(error) => Some(error),
             Self::Dependency(error) => Some(error),
-            Self::InvalidMetadata { source, .. } => Some(source),
+            Self::InvalidMetadata { source, .. } => Some(source.as_ref()),
             _ => None,
         }
     }

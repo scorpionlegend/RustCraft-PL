@@ -64,8 +64,9 @@ pub use rcpl_dependencies::{
 };
 pub use rcpl_metadata::{
     parse_version, parse_version_requirement, DependencySpec, MetadataError, MetadataExtensions,
-    MetadataMergePolicy, MetadataOverlay, MetadataRequirements, MetadataResolver, MetadataSource,
-    MetadataSourceContext, MetadataSourceError, PluginId, PluginMetadata, ResolvedMetadata,
+    MetadataMergePolicy, MetadataOrigin, MetadataOverlay, MetadataRequirements, MetadataResolver,
+    MetadataSource, MetadataSourceContext, MetadataSourceError, PluginId, PluginMetadata,
+    ResolvedMetadata,
 };
 
 #[cfg(any(feature = "manifest-toml", feature = "manifest-json"))]

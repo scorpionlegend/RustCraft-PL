@@ -329,6 +329,44 @@ impl MetadataRequirements {
     }
 }
 
+/// Origin of a metadata value.
+///
+/// Origins are host-facing labels, not ABI values. The plugin descriptor is
+/// always the identity and version baseline.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[non_exhaustive]
+pub enum MetadataOrigin {
+    /// Metadata embedded in the native plugin ABI descriptor.
+    Descriptor,
+    /// Metadata from the host's installed-package database.
+    InstalledPackageDatabase,
+    /// Metadata from a sidecar manifest shipped with the plugin.
+    SidecarManifest,
+    /// Metadata from another host-defined source.
+    Host,
+}
+
+impl MetadataOrigin {
+    /// Default precedence, highest priority first.
+    pub const DEFAULT_PRIORITY: [Self; 4] = [
+        Self::Descriptor,
+        Self::InstalledPackageDatabase,
+        Self::SidecarManifest,
+        Self::Host,
+    ];
+}
+
+impl fmt::Display for MetadataOrigin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Descriptor => "descriptor",
+            Self::InstalledPackageDatabase => "installed-package-database",
+            Self::SidecarManifest => "sidecar-manifest",
+            Self::Host => "host",
+        })
+    }
+}
+
 /// Context passed to a metadata source.
 #[derive(Clone, Copy, Debug)]
 pub struct MetadataSourceContext<'a> {
@@ -429,6 +467,7 @@ impl MetadataExtensions {
         &mut self,
         other: Self,
         policy: MetadataMergePolicy,
+        origin: MetadataOrigin,
         source: &str,
     ) -> Result<(), MetadataError> {
         for (namespace, incoming) in other.values {
@@ -445,6 +484,7 @@ impl MetadataExtensions {
                     MetadataMergePolicy::RequireConsistent => {
                         return Err(MetadataError::MetadataConflict {
                             source: source.to_owned(),
+                            origin,
                             field: "extension",
                             existing_value: format!("{namespace}={existing:?}"),
                             source_value: format!("{namespace}={incoming:?}"),
@@ -573,6 +613,15 @@ pub trait MetadataSource: Send + Sync {
     /// Stable, human-readable source name.
     fn name(&self) -> &str;
 
+    /// Origin used for precedence and conflict diagnostics.
+    ///
+    /// The default is [`MetadataOrigin::Host`]. Manifest adapters report
+    /// [`MetadataOrigin::SidecarManifest`]; installed package databases should
+    /// report [`MetadataOrigin::InstalledPackageDatabase`].
+    fn origin(&self) -> MetadataOrigin {
+        MetadataOrigin::Host
+    }
+
     /// Loads an optional overlay for one plugin.
     fn load(
         &self,
@@ -591,11 +640,23 @@ pub struct ResolvedMetadata {
     pub applied_sources: Vec<String>,
 }
 
-/// Ordered collection of metadata sources and a merge policy.
-#[derive(Clone, Default)]
+/// Ordered collection of metadata sources, a merge policy, and origin
+/// precedence.
+#[derive(Clone)]
 pub struct MetadataResolver {
     sources: Vec<Arc<dyn MetadataSource>>,
     merge_policy: MetadataMergePolicy,
+    origin_priority: Vec<MetadataOrigin>,
+}
+
+impl Default for MetadataResolver {
+    fn default() -> Self {
+        Self {
+            sources: Vec::new(),
+            merge_policy: MetadataMergePolicy::default(),
+            origin_priority: MetadataOrigin::DEFAULT_PRIORITY.to_vec(),
+        }
+    }
 }
 
 impl MetadataResolver {
@@ -626,6 +687,47 @@ impl MetadataResolver {
         self.merge_policy
     }
 
+    /// Replaces origin precedence. Earlier origins have higher priority.
+    pub fn with_origin_priority(
+        mut self,
+        priority: impl IntoIterator<Item = MetadataOrigin>,
+    ) -> Self {
+        self.origin_priority = priority.into_iter().collect();
+        self
+    }
+
+    /// Returns origin precedence, highest priority first.
+    pub fn origin_priority(&self) -> &[MetadataOrigin] {
+        &self.origin_priority
+    }
+
+    fn origin_rank(&self, origin: MetadataOrigin) -> usize {
+        self.origin_priority
+            .iter()
+            .position(|candidate| *candidate == origin)
+            .unwrap_or(usize::MAX)
+    }
+
+    fn ordered_sources(&self) -> Vec<usize> {
+        let mut ordered: Vec<(usize, usize)> = self
+            .sources
+            .iter()
+            .enumerate()
+            .map(|(index, source)| (self.origin_rank(source.origin()), index))
+            .collect();
+        match self.merge_policy {
+            // Prefer the first value: apply highest priority first.
+            MetadataMergePolicy::AbiAuthoritative | MetadataMergePolicy::RequireConsistent => {
+                ordered.sort_by_key(|(rank, index)| (*rank, *index));
+            }
+            // Prefer the last value: apply lowest priority first.
+            MetadataMergePolicy::SourceAuthoritative => {
+                ordered.sort_by_key(|(rank, index)| (std::cmp::Reverse(*rank), *index));
+            }
+        }
+        ordered.into_iter().map(|(_, index)| index).collect()
+    }
+
     /// Returns source names in application order.
     pub fn source_names(&self) -> impl Iterator<Item = &str> {
         self.sources.iter().map(|source| source.name())
@@ -634,7 +736,10 @@ impl MetadataResolver {
     /// Applies all sources to descriptor metadata.
     ///
     /// Identity and version declarations must agree with the descriptor.
-    /// Sources are applied in insertion order.
+    /// Sources are ordered by [`MetadataOrigin`] precedence. For
+    /// `AbiAuthoritative` and `RequireConsistent`, highest priority applies
+    /// first. For `SourceAuthoritative`, lowest priority applies first so the
+    /// highest priority value wins last. Ties preserve insertion order.
     pub fn resolve(
         &self,
         library_path: &Path,
@@ -643,7 +748,9 @@ impl MetadataResolver {
         let mut metadata = descriptor_metadata.clone();
         let mut extensions = MetadataExtensions::default();
         let mut applied_sources = Vec::new();
-        for source in &self.sources {
+        for index in self.ordered_sources() {
+            let source = &self.sources[index];
+            let origin = source.origin();
             let source_name = source.name().to_owned();
             let overlay = source
                 .load(MetadataSourceContext {
@@ -660,6 +767,7 @@ impl MetadataResolver {
                     &mut extensions,
                     overlay,
                     self.merge_policy,
+                    origin,
                     &source_name,
                 )?;
                 applied_sources.push(source_name);
@@ -678,12 +786,14 @@ fn merge_overlay(
     extensions: &mut MetadataExtensions,
     overlay: MetadataOverlay,
     policy: MetadataMergePolicy,
+    origin: MetadataOrigin,
     source: &str,
 ) -> Result<(), MetadataError> {
     if let Some(id) = overlay.plugin_id {
         if id != metadata.id {
             return Err(metadata_conflict(
                 source,
+                origin,
                 "plugin_id",
                 metadata.id.to_string(),
                 id.to_string(),
@@ -694,6 +804,7 @@ fn merge_overlay(
         if version != metadata.version {
             return Err(metadata_conflict(
                 source,
+                origin,
                 "version",
                 metadata.version.to_string(),
                 version.to_string(),
@@ -701,7 +812,7 @@ fn merge_overlay(
         }
     }
     if let Some(name) = overlay.name {
-        merge_scalar_string(&mut metadata.name, &name, policy, source, "name")?;
+        merge_scalar_string(&mut metadata.name, &name, policy, source, origin, "name")?;
     }
     if let Some(description) = overlay.description {
         merge_scalar_string(
@@ -709,11 +820,19 @@ fn merge_overlay(
             &description,
             policy,
             source,
+            origin,
             "description",
         )?;
     }
     if let Some(license) = overlay.license {
-        merge_scalar_option(&mut metadata.license, &license, policy, source, "license")?;
+        merge_scalar_option(
+            &mut metadata.license,
+            &license,
+            policy,
+            source,
+            origin,
+            "license",
+        )?;
     }
     if let Some(homepage) = overlay.homepage {
         merge_scalar_option(
@@ -721,6 +840,7 @@ fn merge_overlay(
             &homepage,
             policy,
             source,
+            origin,
             "homepage",
         )?;
     }
@@ -741,6 +861,7 @@ fn merge_overlay(
             {
                 return Err(metadata_conflict(
                     source,
+                    origin,
                     "dependency",
                     format!("{} {}", existing.id, existing.requirement),
                     format!("{} {}", dependency.id, dependency.requirement),
@@ -750,7 +871,7 @@ fn merge_overlay(
             metadata.dependencies.push(dependency);
         }
     }
-    extensions.merge_from(overlay.extensions, policy, source)?;
+    extensions.merge_from(overlay.extensions, policy, origin, source)?;
     Ok(())
 }
 
@@ -759,6 +880,7 @@ fn merge_scalar_string(
     incoming: &str,
     policy: MetadataMergePolicy,
     source: &str,
+    origin: MetadataOrigin,
     field: &'static str,
 ) -> Result<(), MetadataError> {
     if current.is_empty() {
@@ -776,6 +898,7 @@ fn merge_scalar_string(
         }
         MetadataMergePolicy::RequireConsistent => Err(metadata_conflict(
             source,
+            origin,
             field,
             current.clone(),
             incoming.to_owned(),
@@ -788,6 +911,7 @@ fn merge_scalar_option(
     incoming: &str,
     policy: MetadataMergePolicy,
     source: &str,
+    origin: MetadataOrigin,
     field: &'static str,
 ) -> Result<(), MetadataError> {
     match current {
@@ -804,6 +928,7 @@ fn merge_scalar_option(
             }
             MetadataMergePolicy::RequireConsistent => Err(metadata_conflict(
                 source,
+                origin,
                 field,
                 value.clone(),
                 incoming.to_owned(),
@@ -814,12 +939,14 @@ fn merge_scalar_option(
 
 fn metadata_conflict(
     source: &str,
+    origin: MetadataOrigin,
     field: &'static str,
     existing_value: String,
     source_value: String,
 ) -> MetadataError {
     MetadataError::MetadataConflict {
         source: source.to_owned(),
+        origin,
         field,
         existing_value,
         source_value,
@@ -924,6 +1051,8 @@ pub enum MetadataError {
     MetadataConflict {
         /// Source that contributed the conflicting value.
         source: String,
+        /// Origin of the contributing source.
+        origin: MetadataOrigin,
         /// Stable field label such as `plugin_id`, `version`, `license`, or `dependency`.
         field: &'static str,
         /// Value already present (from the descriptor or an earlier source).
@@ -978,12 +1107,13 @@ impl fmt::Display for MetadataError {
             }
             Self::MetadataConflict {
                 source,
+                origin,
                 field,
                 existing_value,
                 source_value,
             } => write!(
                 f,
-                "metadata source {source:?} conflicts on {field}: existing {existing_value:?}, contributed {source_value:?}"
+                "metadata source {source:?} ({origin}) conflicts on {field}: existing {existing_value:?}, contributed {source_value:?}"
             ),
         }
     }
@@ -1062,6 +1192,7 @@ mod tests {
 
     struct StaticSource {
         name: &'static str,
+        origin: MetadataOrigin,
         overlay: Option<MetadataOverlay>,
         error: Option<MetadataSourceError>,
     }
@@ -1069,6 +1200,10 @@ mod tests {
     impl MetadataSource for StaticSource {
         fn name(&self) -> &str {
             self.name
+        }
+
+        fn origin(&self) -> MetadataOrigin {
+            self.origin
         }
 
         fn load(
@@ -1084,11 +1219,27 @@ mod tests {
     }
 
     fn source(name: &'static str, overlay: MetadataOverlay) -> Arc<dyn MetadataSource> {
+        source_with_origin(name, MetadataOrigin::Host, overlay)
+    }
+
+    fn source_with_origin(
+        name: &'static str,
+        origin: MetadataOrigin,
+        overlay: MetadataOverlay,
+    ) -> Arc<dyn MetadataSource> {
         Arc::new(StaticSource {
             name,
+            origin,
             overlay: Some(overlay),
             error: None,
         })
+    }
+
+    fn description_overlay(value: &str) -> MetadataOverlay {
+        MetadataOverlay {
+            description: Some(value.to_owned()),
+            ..MetadataOverlay::default()
+        }
     }
 
     #[test]
@@ -1196,6 +1347,7 @@ mod tests {
         let base = metadata("a");
         let resolver = MetadataResolver::new().with_source(Arc::new(StaticSource {
             name: "broken",
+            origin: MetadataOrigin::Host,
             overlay: None,
             error: Some(MetadataSourceError::new("cannot read manifest")),
         }));
@@ -1264,6 +1416,134 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn origin_priority_orders_manifest_and_database_sources() {
+        let base = metadata("a");
+        let manifest = source_with_origin(
+            "manifest",
+            MetadataOrigin::SidecarManifest,
+            description_overlay("manifest"),
+        );
+        let database = source_with_origin(
+            "database",
+            MetadataOrigin::InstalledPackageDatabase,
+            description_overlay("database"),
+        );
+
+        for policy in [
+            MetadataMergePolicy::AbiAuthoritative,
+            MetadataMergePolicy::SourceAuthoritative,
+        ] {
+            let resolver = MetadataResolver::new()
+                .with_merge_policy(policy)
+                .with_source(manifest.clone())
+                .with_source(database.clone());
+            let resolved = resolver.resolve(Path::new("plugin.dll"), &base).unwrap();
+            assert_eq!(resolved.metadata.description, "database", "{policy:?}");
+        }
+
+        let resolver = MetadataResolver::new()
+            .with_merge_policy(MetadataMergePolicy::RequireConsistent)
+            .with_source(manifest)
+            .with_source(database);
+        match resolver.resolve(Path::new("plugin.dll"), &base) {
+            Err(MetadataError::MetadataConflict {
+                source,
+                origin,
+                field,
+                existing_value,
+                source_value,
+            }) => {
+                assert_eq!(source, "manifest");
+                assert_eq!(origin, MetadataOrigin::SidecarManifest);
+                assert_eq!(field, "description");
+                assert_eq!(existing_value, "database");
+                assert_eq!(source_value, "manifest");
+            }
+            other => panic!("expected origin conflict, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn descriptor_conflicts_follow_policy_and_report_origin() {
+        let mut base = metadata("a");
+        base.description = "descriptor".into();
+        let manifest = source_with_origin(
+            "manifest",
+            MetadataOrigin::SidecarManifest,
+            description_overlay("manifest"),
+        );
+        let database = source_with_origin(
+            "database",
+            MetadataOrigin::InstalledPackageDatabase,
+            description_overlay("database"),
+        );
+
+        let resolver = MetadataResolver::new()
+            .with_source(manifest.clone())
+            .with_source(database.clone());
+        assert_eq!(
+            resolver
+                .resolve(Path::new("plugin.dll"), &base)
+                .unwrap()
+                .metadata
+                .description,
+            "descriptor"
+        );
+
+        let resolver = MetadataResolver::new()
+            .with_merge_policy(MetadataMergePolicy::SourceAuthoritative)
+            .with_source(manifest)
+            .with_source(database);
+        assert_eq!(
+            resolver
+                .resolve(Path::new("plugin.dll"), &base)
+                .unwrap()
+                .metadata
+                .description,
+            "database"
+        );
+    }
+
+    #[test]
+    fn origin_priority_applies_to_extension_conflicts() {
+        let base = metadata("a");
+        let mut manifest_overlay = MetadataOverlay::default();
+        manifest_overlay
+            .extensions
+            .insert("host.test", HostExtension("manifest"));
+        let mut database_overlay = MetadataOverlay::default();
+        database_overlay
+            .extensions
+            .insert("host.test", HostExtension("database"));
+        let manifest = source_with_origin(
+            "manifest",
+            MetadataOrigin::SidecarManifest,
+            manifest_overlay,
+        );
+        let database = source_with_origin(
+            "database",
+            MetadataOrigin::InstalledPackageDatabase,
+            database_overlay,
+        );
+
+        for policy in [
+            MetadataMergePolicy::AbiAuthoritative,
+            MetadataMergePolicy::SourceAuthoritative,
+        ] {
+            let resolver = MetadataResolver::new()
+                .with_merge_policy(policy)
+                .with_source(manifest.clone())
+                .with_source(database.clone());
+            let resolved = resolver.resolve(Path::new("plugin.dll"), &base).unwrap();
+            assert_eq!(
+                resolved.extensions.get::<HostExtension>("host.test"),
+                Some(&HostExtension("database")),
+                "{policy:?}"
+            );
+        }
     }
 
     #[test]

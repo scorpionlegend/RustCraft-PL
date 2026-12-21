@@ -201,6 +201,13 @@ with its own permissions and validation.
 The ABI callbacks bridge into `HostServices` through `HostRuntime`. All host
 callbacks catch panics before returning through `extern "C"`.
 
+Metadata origins (`Descriptor`, `InstalledPackageDatabase`, `SidecarManifest`,
+and `Host`) are a host-layer concept, not ABI values. The resolver applies a
+configurable precedence, always enforces descriptor identity/version agreement,
+and reports conflicts with the contributing origin. The default precedence puts
+the descriptor first, then the installed database, sidecar manifest, and other
+host sources.
+
 ## Dependency management
 
 The graph contains only metadata the host has made available (normally

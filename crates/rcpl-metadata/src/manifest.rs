@@ -4,7 +4,7 @@
 //! types are compiled only when the corresponding feature is enabled.
 
 use crate::{
-    parse_version, DependencySpec, MetadataError, MetadataOverlay, MetadataSource,
+    parse_version, DependencySpec, MetadataError, MetadataOrigin, MetadataOverlay, MetadataSource,
     MetadataSourceContext, MetadataSourceError, PluginId,
 };
 use std::collections::BTreeMap;
@@ -181,6 +181,10 @@ impl ManifestMetadataSource {
 }
 
 impl MetadataSource for ManifestMetadataSource {
+    fn origin(&self) -> MetadataOrigin {
+        MetadataOrigin::SidecarManifest
+    }
+
     fn name(&self) -> &str {
         match self.format {
             #[cfg(feature = "manifest-toml")]

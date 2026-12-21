@@ -185,7 +185,7 @@ unsafe fn validate_descriptor(
     let id = PluginId::new(read_string(descriptor.id, "id", path)?).map_err(|source| {
         Error::InvalidMetadata {
             path: path.to_path_buf(),
-            source,
+            source: Box::new(source),
         }
     })?;
     let name = read_string(descriptor.name, "name", path)?;
@@ -193,7 +193,7 @@ unsafe fn validate_descriptor(
         parse_version(&read_string(descriptor.version, "version", path)?).map_err(|source| {
             Error::InvalidMetadata {
                 path: path.to_path_buf(),
-                source,
+                source: Box::new(source),
             }
         })?;
     let description = read_string(descriptor.description, "description", path)?;
@@ -214,10 +214,10 @@ unsafe fn validate_descriptor(
     if authors.len() > requirements.max_authors {
         return Err(Error::InvalidMetadata {
             path: path.to_path_buf(),
-            source: MetadataError::TooManyAuthors {
+            source: Box::new(MetadataError::TooManyAuthors {
                 count: authors.len(),
                 max: requirements.max_authors,
-            },
+            }),
         });
     }
     for author in authors {
@@ -236,10 +236,10 @@ unsafe fn validate_descriptor(
     if capabilities.len() > requirements.max_capabilities {
         return Err(Error::InvalidMetadata {
             path: path.to_path_buf(),
-            source: MetadataError::TooManyCapabilities {
+            source: Box::new(MetadataError::TooManyCapabilities {
                 count: capabilities.len(),
                 max: requirements.max_capabilities,
-            },
+            }),
         });
     }
     for capability in capabilities {
@@ -258,10 +258,10 @@ unsafe fn validate_descriptor(
     if dependencies.len() > requirements.max_dependencies {
         return Err(Error::InvalidMetadata {
             path: path.to_path_buf(),
-            source: MetadataError::TooManyDependencies {
+            source: Box::new(MetadataError::TooManyDependencies {
                 count: dependencies.len(),
                 max: requirements.max_dependencies,
-            },
+            }),
         });
     }
     for dependency in dependencies {
@@ -275,7 +275,7 @@ unsafe fn validate_descriptor(
         let dependency_id = PluginId::new(read_string(dependency.id, "dependency id", path)?)
             .map_err(|source| Error::InvalidMetadata {
                 path: path.to_path_buf(),
-                source,
+                source: Box::new(source),
             })?;
         let requirement = parse_version_requirement(&read_string(
             dependency.version_requirement,
@@ -284,7 +284,7 @@ unsafe fn validate_descriptor(
         )?)
         .map_err(|source| Error::InvalidMetadata {
             path: path.to_path_buf(),
-            source,
+            source: Box::new(source),
         })?;
         metadata.dependencies.push(DependencySpec::new(
             dependency_id,
@@ -297,7 +297,7 @@ unsafe fn validate_descriptor(
         .resolve(path, &metadata)
         .map_err(|source| Error::InvalidMetadata {
             path: path.to_path_buf(),
-            source,
+            source: Box::new(source),
         })?;
     let metadata = resolved.metadata;
     let metadata_sources = resolved.applied_sources;
@@ -307,7 +307,7 @@ unsafe fn validate_descriptor(
         .validate(&metadata)
         .map_err(|source| Error::InvalidMetadata {
             path: path.to_path_buf(),
-            source,
+            source: Box::new(source),
         })?;
 
     let create = descriptor.create.ok_or_else(|| Error::MissingEntryPoint {

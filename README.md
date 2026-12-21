@@ -31,6 +31,7 @@ code. Any Rust application can embed it.
 - Composable metadata sources that layer sidecar data over ABI descriptors.
 - Optional TOML and JSON sidecar-manifest adapters behind Cargo features.
 - Typed, namespaced host metadata extensions kept outside the core ABI.
+- Origin-aware metadata conflict rules for descriptors, manifests, and installed-package databases.
 - Host-configurable metadata requirements, plugin policy, services, and
   discovery locations.
 - Defensive unload behavior: a plugin whose shutdown fails is never unloaded

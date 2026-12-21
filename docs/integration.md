@@ -137,6 +137,76 @@ version declarations must match the descriptor. Authors, capabilities, and
 dependencies are merged; scalar conflicts follow the configured merge policy.
 Applied source names are recorded on each `PluginRecord` for diagnostics.
 
+### Origin precedence and conflict rules
+
+Every source declares a `MetadataOrigin`. The default priority, highest first, is:
+
+| Origin | Default rank |
+| --- | --- |
+| `Descriptor` | 1 |
+| `InstalledPackageDatabase` | 2 |
+| `SidecarManifest` | 3 |
+| `Host` | 4 |
+
+Configure it through `MetadataResolver::with_origin_priority` or:
+
+```rust
+use rcpl_runtime::MetadataOrigin;
+
+let mut manager = PluginManager::builder()
+    .metadata_origin_priority([
+        MetadataOrigin::Descriptor,
+        MetadataOrigin::InstalledPackageDatabase,
+        MetadataOrigin::SidecarManifest,
+        MetadataOrigin::Host,
+    ])
+    .metadata_merge_policy(rcpl_runtime::MetadataMergePolicy::RequireConsistent)
+    .host_services(Arc::new(MyHost))
+    .build();
+```
+
+Conflict rules:
+
+1. Plugin identity and version must agree across the descriptor and every source. Precedence never overrides a mismatch.
+2. Scalar fields follow `MetadataMergePolicy`. `AbiAuthoritative` keeps a non-empty descriptor value; otherwise the highest-priority source wins. `SourceAuthoritative` lets the highest-priority source win. `RequireConsistent` reports any disagreement.
+3. Authors and capabilities merge additively.
+4. Dependencies merge by plugin id. The same id must use the same version requirement and optional flag.
+5. Host extensions merge by namespace. Equal values merge silently; disagreements follow the merge policy.
+6. Ties preserve source insertion order.
+7. An origin omitted from the priority list ranks below listed origins.
+
+An installed package database is just another source:
+
+```rust
+use rcpl_runtime::{MetadataOrigin, MetadataSource, MetadataSourceContext, MetadataSourceError};
+use rcpl_runtime::MetadataOverlay;
+
+struct InstalledDatabaseSource {
+    // Host database handle, path, or query object.
+}
+
+impl MetadataSource for InstalledDatabaseSource {
+    fn name(&self) -> &str {
+        "host-installed-database"
+    }
+
+    fn origin(&self) -> MetadataOrigin {
+        MetadataOrigin::InstalledPackageDatabase
+    }
+
+    fn load(
+        &self,
+        context: MetadataSourceContext<'_>,
+    ) -> Result<Option<MetadataOverlay>, MetadataSourceError> {
+        // Look up context.descriptor_metadata.id in the host database and
+        // return an overlay, or None when the plugin is not installed.
+        Ok(None)
+    }
+}
+```
+
+`ManifestMetadataSource` reports `MetadataOrigin::SidecarManifest`. Conflicts include the contributing source name and origin.
+
 ### Optional TOML and JSON manifest adapters
 
 `rcpl-metadata` includes sidecar manifest adapters behind optional features. The
