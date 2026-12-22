@@ -149,6 +149,7 @@ struct Fixtures {
     incompatible_abi: PathBuf,
     no_descriptor: PathBuf,
     abi_only: PathBuf,
+    c_abi: PathBuf,
 }
 
 fn workspace_root() -> PathBuf {
@@ -194,6 +195,24 @@ fn fixtures() -> &'static Fixtures {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        let c_abi_target = root.join("target").join("test-plugin-fixtures-c-abi");
+        let c_abi_output =
+            Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+                .current_dir(&root)
+                .arg("build")
+                .arg("--offline")
+                .arg("--target-dir")
+                .arg(&c_abi_target)
+                .arg("-p")
+                .arg("c-abi-plugin")
+                .output()
+                .expect("build C ABI test plugin");
+        assert!(
+            c_abi_output.status.success(),
+            "building C ABI test plugin failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&c_abi_output.stdout),
+            String::from_utf8_lossy(&c_abi_output.stderr)
+        );
         let abi_target = root.join("target").join("test-plugin-fixtures-abi-only");
         let abi_output = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
             .current_dir(&root)
@@ -220,6 +239,8 @@ fn fixtures() -> &'static Fixtures {
         // Remove this plugin's artifact from older fixture builds that shared
         // the directory before the raw ABI fixture was isolated.
         let _ = fs::remove_file(directory.join(rcpl_loader::library_file_name("abi_only_plugin")));
+        // Keep the C-language fixture isolated from discovery tests as well.
+        let _ = fs::remove_file(directory.join(rcpl_loader::library_file_name("c_abi_plugin")));
         let healthy = library("healthy_plugin");
         let dependent = library("dependent_plugin");
         let failing_init = library("failing_init_plugin");
@@ -231,6 +252,10 @@ fn fixtures() -> &'static Fixtures {
             .join("debug")
             .join(rcpl_loader::library_file_name("abi_only_plugin"));
         assert!(abi_only.is_file(), "missing fixture {}", abi_only.display());
+        let c_abi = c_abi_target
+            .join("debug")
+            .join(rcpl_loader::library_file_name("c_abi_plugin"));
+        assert!(c_abi.is_file(), "missing C fixture {}", c_abi.display());
         Fixtures {
             directory,
             healthy,
@@ -241,6 +266,7 @@ fn fixtures() -> &'static Fixtures {
             incompatible_abi,
             no_descriptor,
             abi_only,
+            c_abi,
         }
     })
 }
@@ -509,6 +535,19 @@ fn raw_abi_plugin_runs_without_rcpl_sdk() {
             "missing raw ABI callback {expected:?} in {logs:?}"
         );
     }
+}
+
+#[test]
+fn c_abi_plugin_runs_without_rust_abi_crates() {
+    let (mut manager, _host) = manager_with_host();
+    let plugin = manager.register_library(&fixtures().c_abi).unwrap();
+    assert_eq!(plugin.as_str(), "com.example.c-abi");
+    assert_eq!(manager.metadata(&plugin).unwrap().name, "C ABI test plugin");
+
+    manager.activate(&plugin).unwrap();
+    let shutdown = manager.shutdown_all();
+    assert_eq!(shutdown.unloaded, [plugin]);
+    assert!(shutdown.failure.is_none());
 }
 
 #[test]

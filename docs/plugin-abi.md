@@ -70,6 +70,12 @@ functions directly through `rcpl-abi`, without depending on `rcpl-sdk`. The
 `raw_abi_plugin_runs_without_rcpl_sdk` integration test loads and activates it
 through the normal native loader.
 
+It also includes `tests/test-plugins/c-abi-plugin`, whose descriptor and full
+lifecycle implementation are written in C and do not depend on either Rust ABI
+crate. `c_abi_plugin_runs_without_rust_abi_crates` loads, activates, and unloads
+that library through the normal runtime, demonstrating that the ABI can be
+implemented by a non-Rust plugin.
+
 ## `PluginDescriptor`
 
 Field order (all fields are C-layout):

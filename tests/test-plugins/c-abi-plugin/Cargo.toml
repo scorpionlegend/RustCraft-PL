@@ -1,0 +1,16 @@
+[package]
+name = "c-abi-plugin"
+description = "C-language RCPL ABI integration-test plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+build = "build.rs"
+
+[lib]
+crate-type = ["cdylib"]
+
+[build-dependencies]
+cc = "1"
