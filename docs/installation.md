@@ -242,6 +242,11 @@ ExampleApp.app/
 - Ship universal binaries or separate `arm64`/`x86_64` directories if the host
   supports multiple architectures.
 - Uninstall should stop and unload the plugin before removing its dylib.
+- On macOS, `dlclose` releases RCPL's loader handle but may not immediately
+  unmap a Rust-built plugin: dyld can retain images that use thread-local
+  runtime state. `PluginState::Unloaded` means the plugin lifecycle ended and
+  RCPL released its handle; do not rely on the image being unmapped or its
+  process-global state being reset.
 
 ## Discovery order and precedence
 

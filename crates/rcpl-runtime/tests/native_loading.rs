@@ -434,7 +434,7 @@ fn healthy_plugin_runs_through_full_lifecycle() {
 }
 
 #[test]
-fn unload_releases_native_library_on_current_platform() {
+fn unload_releases_native_library_according_to_platform_behavior() {
     let directory = std::env::temp_dir().join(format!("rcpl-unload-test-{}", std::process::id()));
     let _ = fs::remove_dir_all(&directory);
     fs::create_dir_all(&directory).unwrap();
@@ -443,9 +443,18 @@ fn unload_releases_native_library_on_current_platform() {
 
     let mut manager = PluginManager::default();
     let plugin = manager.register_library(&path).unwrap();
+    #[cfg(not(target_os = "macos"))]
     assert!(
         !native_library_is_loaded(&path),
         "inspection should not retain the plugin library"
+    );
+    // Rust cdylibs use thread-local runtime state on macOS. dyld can retain
+    // these images after the last dlclose, even though RCPL has dropped its
+    // handle and the plugin lifecycle is unloaded.
+    #[cfg(target_os = "macos")]
+    assert!(
+        native_library_is_loaded(&path),
+        "dyld should report the Rust cdylib's retained image"
     );
     manager.load(&plugin).unwrap();
     assert!(
@@ -454,10 +463,23 @@ fn unload_releases_native_library_on_current_platform() {
     );
     manager.start(&plugin).unwrap();
     manager.unload(&plugin).unwrap();
+    assert_eq!(manager.state(&plugin), Some(&PluginState::Unloaded));
+    #[cfg(not(target_os = "macos"))]
     assert!(
         !native_library_is_loaded(&path),
         "unload should release the plugin library"
     );
+    #[cfg(target_os = "macos")]
+    assert!(
+        native_library_is_loaded(&path),
+        "dyld may keep a Rust cdylib mapped after RCPL unloads it"
+    );
+
+    // All platforms must still permit a fresh lifecycle after unload. On
+    // macOS this reuses dyld's retained image; elsewhere it maps the image anew.
+    manager.load(&plugin).unwrap();
+    manager.unload(&plugin).unwrap();
+    assert_eq!(manager.state(&plugin), Some(&PluginState::Unloaded));
 
     let _ = fs::remove_dir_all(directory);
 }
