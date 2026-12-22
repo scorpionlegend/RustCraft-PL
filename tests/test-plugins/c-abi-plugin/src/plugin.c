@@ -133,6 +133,6 @@ static const PluginDescriptor DESCRIPTOR = {
     { 0, 0, 0, 0 }
 };
 
-RCPL_EXPORT const PluginDescriptor *rcpl_plugin_descriptor_v1(void) {
+RCPL_EXPORT const PluginDescriptor *c_plugin_descriptor_impl(void) {
     return &DESCRIPTOR;
 }
