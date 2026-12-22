@@ -258,6 +258,58 @@ fn id(value: &str) -> PluginId {
     PluginId::new(value).unwrap()
 }
 
+#[cfg(target_os = "windows")]
+fn native_library_is_loaded(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(module_name: *const u16) -> *mut std::ffi::c_void;
+    }
+
+    let mut path: Vec<u16> = path.as_os_str().encode_wide().collect();
+    path.push(0);
+    // SAFETY: `path` is a valid, NUL-terminated UTF-16 path.
+    !unsafe { GetModuleHandleW(path.as_ptr()) }.is_null()
+}
+
+#[cfg(unix)]
+fn native_library_is_loaded(path: &Path) -> bool {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    #[cfg(target_os = "macos")]
+    const RTLD_NOLOAD: std::ffi::c_int = 0x10;
+    #[cfg(not(target_os = "macos"))]
+    const RTLD_NOLOAD: std::ffi::c_int = 0x4;
+    const RTLD_NOW: std::ffi::c_int = 0x2;
+
+    #[cfg_attr(
+        any(target_os = "android", all(target_os = "linux", target_env = "gnu")),
+        link(name = "dl")
+    )]
+    extern "C" {
+        fn dlopen(
+            filename: *const std::ffi::c_char,
+            flags: std::ffi::c_int,
+        ) -> *mut std::ffi::c_void;
+        fn dlclose(handle: *mut std::ffi::c_void) -> std::ffi::c_int;
+    }
+
+    let path = CString::new(path.as_os_str().as_bytes()).expect("test path has no NUL");
+    // SAFETY: `path` is NUL-terminated; RTLD_NOLOAD queries an existing image.
+    let handle = unsafe { dlopen(path.as_ptr(), RTLD_NOW | RTLD_NOLOAD) };
+    if handle.is_null() {
+        false
+    } else {
+        // SAFETY: `handle` was returned by dlopen and is released exactly once.
+        unsafe {
+            dlclose(handle);
+        }
+        true
+    }
+}
+
 fn temp_library_path(label: &str) -> PathBuf {
     let directory =
         std::env::temp_dir().join(format!("rcpl-native-test-{label}-{}", std::process::id()));
@@ -353,6 +405,35 @@ fn healthy_plugin_runs_through_full_lifecycle() {
     for (index, group) in groups.iter().enumerate() {
         assert!(!groups[..index].contains(group));
     }
+}
+
+#[test]
+fn unload_releases_native_library_on_current_platform() {
+    let directory = std::env::temp_dir().join(format!("rcpl-unload-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    let path = directory.join(rcpl_loader::library_file_name("unload_check"));
+    fs::copy(&fixtures().healthy, &path).unwrap();
+
+    let mut manager = PluginManager::default();
+    let plugin = manager.register_library(&path).unwrap();
+    assert!(
+        !native_library_is_loaded(&path),
+        "inspection should not retain the plugin library"
+    );
+    manager.load(&plugin).unwrap();
+    assert!(
+        native_library_is_loaded(&path),
+        "load should map the plugin library"
+    );
+    manager.start(&plugin).unwrap();
+    manager.unload(&plugin).unwrap();
+    assert!(
+        !native_library_is_loaded(&path),
+        "unload should release the plugin library"
+    );
+
+    let _ = fs::remove_dir_all(directory);
 }
 
 #[test]
