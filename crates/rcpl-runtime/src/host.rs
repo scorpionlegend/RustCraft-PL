@@ -333,6 +333,16 @@ pub trait HostServices: Send + Sync + 'static {
         let _ = (event, payload);
     }
 
+    /// Receives an application-defined event with the emitting plugin's
+    /// identity and library context.
+    ///
+    /// The default preserves compatibility with hosts that only implement
+    /// [`HostServices::plugin_event`].
+    fn plugin_event_from(&self, context: &PluginContext, event: &str, payload: &str) {
+        let _ = context;
+        self.plugin_event(event, payload);
+    }
+
     /// Looks up a host-defined service by name.
     ///
     /// The returned pointer is opaque, remains owned by the host, and is passed
@@ -357,11 +367,22 @@ impl HostServices for NoopHostServices {}
 /// Internal bridge between the C ABI callbacks and host services.
 pub(crate) struct HostRuntime {
     services: Arc<dyn HostServices>,
+    plugin_context: Option<PluginContext>,
 }
 
 impl HostRuntime {
     pub(crate) fn new(services: Arc<dyn HostServices>) -> Arc<Self> {
-        Arc::new(Self { services })
+        Arc::new(Self {
+            services,
+            plugin_context: None,
+        })
+    }
+
+    pub(crate) fn for_plugin(&self, context: PluginContext) -> Arc<Self> {
+        Arc::new(Self {
+            services: self.services.clone(),
+            plugin_context: Some(context),
+        })
     }
 
     pub(crate) fn emit(&self, event: &PluginEvent) {
@@ -416,7 +437,11 @@ extern "C" fn host_emit_event(host: *mut c_void, event: RcplStr, payload: RcplSt
         let event = unsafe { event.as_str() }.unwrap_or("<invalid event name>");
         // SAFETY: same as above.
         let payload = unsafe { payload.as_str() }.unwrap_or("<invalid event payload>");
-        runtime.services.plugin_event(event, payload);
+        if let Some(context) = &runtime.plugin_context {
+            runtime.services.plugin_event_from(context, event, payload);
+        } else {
+            runtime.services.plugin_event(event, payload);
+        }
     }));
 }
 
@@ -504,6 +529,7 @@ mod tests {
     struct TestServices {
         logs: Mutex<Vec<String>>,
         events: Mutex<Vec<String>>,
+        contextual_events: Mutex<Vec<String>>,
     }
 
     impl HostServices for TestServices {
@@ -516,6 +542,13 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("{event}:{payload}"));
+        }
+
+        fn plugin_event_from(&self, context: &PluginContext, event: &str, payload: &str) {
+            self.contextual_events
+                .lock()
+                .unwrap()
+                .push(format!("{}:{event}:{payload}", context.plugin_id()));
         }
     }
 
@@ -538,6 +571,29 @@ mod tests {
         );
         assert_eq!(services.logs.lock().unwrap().as_slice(), ["hello"]);
         assert_eq!(services.events.lock().unwrap().as_slice(), ["demo:payload"]);
+    }
+
+    #[test]
+    fn abi_plugin_events_include_emitter_context_for_contextual_hosts() {
+        let services = Arc::new(TestServices::default());
+        let base = HostRuntime::new(services.clone());
+        let context = PluginContext::new(
+            PluginId::new("com.example.contextual").unwrap(),
+            PathBuf::from("plugin.dll"),
+            ABI_VERSION,
+        );
+        let runtime = base.for_plugin(context);
+        let api = runtime.host_api();
+        api.emit_event.unwrap()(
+            api.host_context,
+            RcplStr::from_static("ready"),
+            RcplStr::from_static("yes"),
+        );
+        assert_eq!(
+            services.contextual_events.lock().unwrap().as_slice(),
+            ["com.example.contextual:ready:yes"]
+        );
+        assert!(services.events.lock().unwrap().is_empty());
     }
 
     #[test]

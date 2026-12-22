@@ -826,8 +826,13 @@ impl PluginManager {
             return Err(error);
         }
 
-        let host_api = self.host_runtime.host_api();
-        let loaded = match LoadedPlugin::load(native, self.host_runtime.clone(), host_api) {
+        let plugin_runtime = self.host_runtime.for_plugin(PluginContext::new(
+            id.clone(),
+            path.clone(),
+            native.abi_version,
+        ));
+        let host_api = plugin_runtime.host_api();
+        let loaded = match LoadedPlugin::load(native, plugin_runtime, host_api) {
             Ok(loaded) => loaded,
             Err(error) => {
                 self.record_failure_with(

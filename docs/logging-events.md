@@ -18,8 +18,10 @@ to the host's normal event loop or logging pipeline.
 Manager lifecycle events contain the plugin ID, canonical library path, ABI
 version, event kind, optional failure stage/message, and optional correlation
 ID. Correlation IDs group events from a lifecycle sequence within one manager
-instance; they are not globally unique across processes. Plugin logs and
-plugin-defined events do not automatically include this manager context.
+instance; they are not globally unique across processes. Plugin logs remain
+unattributed, but `HostServices::plugin_event_from` receives the emitting
+plugin's identity, canonical path, and ABI version. Its default implementation
+forwards to `plugin_event`, preserving existing host behavior.
 
 ## GUI hosts
 
@@ -105,6 +107,18 @@ impl HostServices for CliHost {
     fn plugin_event(&self, name: &str, payload: &str) {
         eprintln!("[plugin event] {name}: {payload}");
     }
+
+    fn plugin_event_from(
+        &self,
+        context: &rcpl_runtime::PluginContext,
+        name: &str,
+        payload: &str,
+    ) {
+        eprintln!(
+            "[plugin event] plugin={} name={name}: {payload}",
+            context.plugin_id()
+        );
+    }
 }
 ```
 
@@ -139,6 +153,7 @@ process/instance identifier for cross-process telemetry.
 - Copy borrowed strings before retaining or queueing them.
 - Handle `LogLevel::Unknown(_)` and future non-exhaustive event kinds safely.
 - Keep callbacks thread-safe, fast, and non-panicking.
-- Do not assume plugin logs or plugin-defined events have lifecycle context.
+- Use `plugin_event_from` when emitted events need plugin attribution; logs
+  currently do not include lifecycle context.
 - Avoid recursive logging from the host callback into the same plugin/host path.
 - Set queue limits, retention, and privacy rules appropriate to the host.
