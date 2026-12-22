@@ -7,6 +7,26 @@ For a minimal step-by-step host, start with [the tutorial](tutorial.md).
 For host-specific logging and event routing patterns, see
 [Log and event routing](logging-events.md).
 
+## Tested complete host
+
+The complete, compiled host is
+[`examples/example-host/src/main.rs`](../examples/example-host/src/main.rs).
+It implements `HostServices`, configures the manager and host policy, provides
+an opaque service, and resolves a plugin-defined symbol. The workspace builds
+it and runs its policy tests. The matching
+[example plugin](../examples/example-plugin/src/lib.rs) is compiled and loaded
+by the complete example-host run.
+
+The minimal `PluginManager` and `HostServices` examples in the API docs are
+rustdoc-tested. Check both those snippets and the complete host with:
+
+```text
+cargo test --doc -p rcpl-runtime
+cargo test -p example-host --all-features
+cargo build -p example-plugin
+cargo run -p example-host --bin example-host
+```
+
 ## 1. Add the dependency
 
 ```toml
@@ -272,7 +292,7 @@ TOML manifest:
 
 ```toml
 id = "com.example.echo"
-version = "0.1.0"
+version = "1.0.0"
 description = "Additional metadata from a sidecar manifest."
 authors = ["Example Publisher"]
 license = "MIT"
@@ -283,7 +303,7 @@ capabilities = ["example.manifest"]
 
 [[dependencies]]
 id = "com.example.base"
-requirement = "^0.1"
+requirement = "^1.0"
 optional = true
 ```
 
@@ -292,14 +312,14 @@ JSON manifest:
 ```json
 {
   "id": "com.example.echo",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Additional metadata from a sidecar manifest.",
   "authors": ["Example Publisher"],
   "license": "MIT",
   "capabilities": ["example.manifest"],
   "extensions": { "com.example.priority": "high" },
   "dependencies": [
-    { "id": "com.example.base", "requirement": "^0.1", "optional": true }
+    { "id": "com.example.base", "requirement": "^1.0", "optional": true }
   ]
 }
 ```

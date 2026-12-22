@@ -54,7 +54,7 @@ rcpl_sdk::declare_plugin! {
     homepage: "",
     capabilities: ["test.failing-init"],
     dependencies: [
-        { id: "com.example.healthy", requirement: "^0.1", optional: false },
+        { id: "com.example.healthy", requirement: "^1.0", optional: false },
     ],
     create: create,
     start: start,

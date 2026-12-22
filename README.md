@@ -65,7 +65,7 @@ Add the runtime to a host application:
 
 ```toml
 [dependencies]
-rcpl-runtime = { path = "crates/rcpl-runtime" }
+rcpl-runtime = "1.0"
 ```
 
 ```rust
@@ -127,6 +127,8 @@ See [Log and event routing](docs/logging-events.md) for GUI, CLI, and service
 host callback patterns.
 See [Benchmarks](docs/benchmarks.md) for performance benchmark commands and
 scope.
+See the [API stability and semantic versioning policy](docs/semver-policy.md)
+for the 1.0 host-facing Rust API contract.
 
 The runtime integration tests build real `cdylib` fixtures and exercise
 successful loading, multiple plugins, dependency order, initialization failure,
@@ -151,9 +153,12 @@ centralized in `rcpl-loader`.
 - [Installation layouts](docs/installation.md)
 - [Architecture](docs/architecture.md)
 - [Plugin ABI](docs/plugin-abi.md)
+- [ABI conformance suite](docs/conformance.md)
 - [Host integration](docs/integration.md)
 - [Plugin development](docs/plugin-development.md)
 - [Security model](docs/security.md)
+- [Unsafe-code audit](docs/unsafe-code-audit.md)
+- [Migrating to 1.0](docs/migration-1.0.md)
 
 
 ## ABI stability

@@ -42,6 +42,10 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: Run full workspace and native integration tests
         run: cargo test --workspace --all-features
+      - name: Build and load the release plugin artifact
+        run: |
+          cargo build --release -p example-plugin
+          cargo run --release -p example-host --bin example-host -- --dir target/release
       - name: Compile 32-bit ABI layout checks
         if: matrix.os == 'Linux' && matrix.arch == 'x86_64'
         run: |

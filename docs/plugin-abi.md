@@ -38,10 +38,17 @@ Compatibility rules:
 | 1 | 2 | any | any | rejected: major mismatch |
 | 2 | 1 | any | any | rejected: major mismatch |
 
-Patch is informational. An ABI major change means layouts or semantics changed
-in a breaking way. A minor change may add fields at the end of size-prefixed
-structures, new status codes, or new optional callbacks. Existing fields never
-change meaning within a major version.
+Compatibility is directional: a plugin may run on a host with the same major
+and an equal or greater minor version. A host does not promise to run a plugin
+that requires a newer minor revision. Patch is informational and is ignored by
+the compatibility check.
+
+For ABI 1.x, minor revisions are additive only. They may define new status
+codes or append optional callbacks to the size-prefixed `HostApi`; they must
+not change existing field layouts, offsets, meanings, or required behavior.
+Existing plugins must treat optional callbacks as absent when the host table is
+too short or the callback pointer is null. An ABI major change signals an
+incompatible contract.
 
 ## Descriptor export
 
@@ -62,7 +69,8 @@ valid descriptor that remains alive while the library is loaded. Returning null
 is an error.
 
 A future incompatible descriptor layout uses a new symbol rather than changing
-this one in place.
+this one in place. `rcpl_plugin_descriptor_v1` is permanently reserved for the
+v1 descriptor layout and must not be repurposed.
 
 The workspace includes a Rust `cdylib` fixture at
 `tests/test-plugins/abi-only-plugin` that declares the descriptor and lifecycle
@@ -75,6 +83,9 @@ lifecycle implementation are written in C and do not depend on either Rust ABI
 crate. `c_abi_plugin_runs_without_rust_abi_crates` loads, activates, and unloads
 that library through the normal runtime, demonstrating that the ABI can be
 implemented by a non-Rust plugin.
+
+The full executable coverage map and run instructions are in the
+[ABI conformance suite](conformance.md).
 
 ## `PluginDescriptor`
 
@@ -402,11 +413,14 @@ Within ABI 1.x:
 - Add status codes without reinterpreting old ones.
 - Keep the descriptor symbol and all existing field offsets stable.
 
-For a descriptor change:
+For an incompatible descriptor change:
 
-- Introduce a new descriptor symbol.
-- Bump the ABI major.
-- Keep the old host implementation if it wishes to load old plugins.
+- Introduce a new, major-qualified descriptor symbol (for example,
+  `rcpl_plugin_descriptor_v2`) and a new ABI major.
+- Do not change the v1 symbol's return type, layout, or meaning.
+- A future host may probe supported descriptor symbols explicitly to retain
+  legacy-plugin support; a v1 host only knows the v1 symbol and will not load a
+  plugin that exports only a future symbol.
 
 Rust `PluginDescriptor` fields are never silently appended within a major
 version, because an old plugin's structure would be smaller than the new host

@@ -29,6 +29,12 @@
 //! host has a plugin contract that explicitly permits migration; the manager is
 //! intentionally not required to be `Send`.
 //!
+//! # API stability
+//!
+//! The host-facing Rust API is documented in this crate and the public
+//! re-exports below. RCPL's 1.x compatibility promises are described in
+//! `docs/semver-policy.md`; the native C ABI has a separate contract.
+//!
 //! # Security
 //!
 //! Native plugins run in the host process with the host's privileges. ABI

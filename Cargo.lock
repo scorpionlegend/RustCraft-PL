@@ -4,14 +4,14 @@ version = 3
 
 [[package]]
 name = "abi-only-plugin"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "rcpl-abi",
 ]
 
 [[package]]
 name = "c-abi-plugin"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "cc",
 ]
@@ -28,7 +28,7 @@ dependencies = [
 
 [[package]]
 name = "dependent-plugin"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "rcpl-abi",
  "rcpl-sdk",
@@ -42,14 +42,14 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
 name = "example-api"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "rcpl-abi",
 ]
 
 [[package]]
 name = "example-host"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "example-api",
  "rcpl-abi",
@@ -58,7 +58,7 @@ dependencies = [
 
 [[package]]
 name = "example-plugin"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "example-api",
  "rcpl-abi",
@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "failing-init-plugin"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "rcpl-abi",
  "rcpl-sdk",
@@ -75,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "failing-start-plugin"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "rcpl-abi",
  "rcpl-sdk",
@@ -83,7 +83,7 @@ dependencies = [
 
 [[package]]
 name = "failing-stop-plugin"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "rcpl-abi",
  "rcpl-sdk",
@@ -103,7 +103,7 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
 name = "healthy-plugin"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "rcpl-abi",
  "rcpl-sdk",
@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "incompatible-abi-plugin"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "rcpl-abi",
 ]
@@ -140,7 +140,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "no-descriptor-plugin"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "proc-macro2"
@@ -162,11 +162,11 @@ dependencies = [
 
 [[package]]
 name = "rcpl-abi"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "rcpl-dependencies"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "rcpl-metadata",
  "semver",
@@ -174,11 +174,11 @@ dependencies = [
 
 [[package]]
 name = "rcpl-loader"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "rcpl-metadata"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "semver",
  "serde",
@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "rcpl-runtime"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "rcpl-abi",
  "rcpl-dependencies",
@@ -198,14 +198,14 @@ dependencies = [
 
 [[package]]
 name = "rcpl-sdk"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "rcpl-abi",
 ]
 
 [[package]]
 name = "rcpl-workspace-tests"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "semver"

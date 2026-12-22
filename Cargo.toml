@@ -8,21 +8,22 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.76"
 license = "MIT"
 authors = ["RustCraft PL contributors"]
 description = "A reusable native plugin-loading framework for Rust applications"
+repository = "https://github.com/scorpionlegend/RustCraft-PL"
 
 [workspace.dependencies]
-example-api = { path = "examples/example-api", version = "0.1.0" }
-rcpl-abi = { path = "crates/rcpl-abi", version = "0.1.0" }
-rcpl-loader = { path = "crates/rcpl-loader", version = "0.1.0" }
-rcpl-metadata = { path = "crates/rcpl-metadata", version = "0.1.0" }
-rcpl-dependencies = { path = "crates/rcpl-dependencies", version = "0.1.0" }
-rcpl-runtime = { path = "crates/rcpl-runtime", version = "0.1.0" }
-rcpl-sdk = { path = "crates/rcpl-sdk", version = "0.1.0" }
+example-api = { path = "examples/example-api", version = "1.0.0" }
+rcpl-abi = { path = "crates/rcpl-abi", version = "1.0.0" }
+rcpl-loader = { path = "crates/rcpl-loader", version = "1.0.0" }
+rcpl-metadata = { path = "crates/rcpl-metadata", version = "1.0.0" }
+rcpl-dependencies = { path = "crates/rcpl-dependencies", version = "1.0.0" }
+rcpl-runtime = { path = "crates/rcpl-runtime", version = "1.0.0" }
+rcpl-sdk = { path = "crates/rcpl-sdk", version = "1.0.0" }
 semver = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

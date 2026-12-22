@@ -2,6 +2,25 @@
 
 This guide describes a native RCPL plugin in Rust. The same ABI can be implemented from other languages with C-compatible tooling.
 
+## Tested complete example
+
+The complete, compiled plugin example is
+[`examples/example-plugin/src/lib.rs`](../examples/example-plugin/src/lib.rs).
+It demonstrates the SDK host wrapper, guarded lifecycle entry points, descriptor
+macro, host services, and a host-defined plugin API. The workspace compiles this
+`cdylib`; the example host loads and exercises it end to end. Run:
+
+```text
+cargo build -p example-plugin
+cargo run -p example-host --bin example-host
+```
+
+Both commands have been exercised on the workspace's native target. The
+`declare_plugin!` and panic-guard examples in the SDK API reference are
+rustdoc-tested (`cargo test --doc -p rcpl-sdk`). The guide sections below
+explain the same pieces in order; use the compiled example as the end-to-end
+reference.
+
 ## Crate setup
 
 A plugin is a native dynamic library, not a Rust `rlib`:
@@ -9,15 +28,15 @@ A plugin is a native dynamic library, not a Rust `rlib`:
 ```toml
 [package]
 name = "my-plugin"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
-rcpl-abi = { path = "../RustCraft PL/crates/rcpl-abi" }
-rcpl-sdk = { path = "../RustCraft PL/crates/rcpl-sdk" }
+rcpl-abi = "1.0"
+rcpl-sdk = "1.0"
 ```
 
 On Windows this produces `my_plugin.dll`, on Linux `libmy_plugin.so`, and on macOS `libmy_plugin.dylib`.
@@ -139,7 +158,7 @@ rcpl_sdk::declare_plugin! {
     homepage: "",
     capabilities: ["example.feature"],
     dependencies: [
-        { id: "com.example.base", requirement: "^0.1", optional: false },
+        { id: "com.example.base", requirement: "^1.0", optional: false },
     ],
     create: create,
     start: start,
@@ -254,6 +273,10 @@ If the plugin is compiled with `panic = "abort"`, a panic aborts the process. RC
 - Test descriptor metadata and dependencies.
 
 The workspace's `tests/test-plugins` contains working fixtures for successful lifecycle, dependency, incompatible ABI, missing descriptor, and initialization failure.
+
+For a language-independent ABI reference, see the
+[C conformance fixture](../tests/test-plugins/c-abi-plugin/src/plugin.c) and
+[ABI conformance suite](conformance.md).
 
 ## 9. Distribution
 

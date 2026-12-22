@@ -1,5 +1,9 @@
 # Security model
 
+See the [native trust-boundary review](security-review.md) for the latest
+source-level assessment of loading, policy ordering, callbacks, and unload
+behavior.
+
 ## The short version
 
 **RCPL is not a sandbox.** A native plugin is machine code loaded into the host process. It can call any system API available to the host, read or modify host memory, open files, use the network, and crash or compromise the process.
