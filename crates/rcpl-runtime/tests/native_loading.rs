@@ -273,14 +273,40 @@ fn native_library_is_loaded(path: &Path) -> bool {
     !unsafe { GetModuleHandleW(path.as_ptr()) }.is_null()
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+fn native_library_is_loaded(path: &Path) -> bool {
+    use std::ffi::CStr;
+
+    extern "C" {
+        fn _dyld_image_count() -> u32;
+        fn _dyld_get_image_name(image_index: u32) -> *const std::ffi::c_char;
+    }
+
+    let expected_path = path.canonicalize().expect("plugin path should exist");
+    for index in 0..unsafe { _dyld_image_count() } {
+        // SAFETY: dyld returns a pointer to a NUL-terminated image path for a
+        // valid index, or null if no path is available.
+        let image_name = unsafe { _dyld_get_image_name(index) };
+        if image_name.is_null() {
+            continue;
+        }
+        // SAFETY: non-null dyld image names are NUL-terminated C strings.
+        let image_name = unsafe { CStr::from_ptr(image_name) }.to_string_lossy();
+        if Path::new(image_name.as_ref())
+            .canonicalize()
+            .is_ok_and(|image_path| image_path == expected_path)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 fn native_library_is_loaded(path: &Path) -> bool {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
 
-    #[cfg(target_os = "macos")]
-    const RTLD_NOLOAD: std::ffi::c_int = 0x10;
-    #[cfg(not(target_os = "macos"))]
     const RTLD_NOLOAD: std::ffi::c_int = 0x4;
     const RTLD_NOW: std::ffi::c_int = 0x2;
 
